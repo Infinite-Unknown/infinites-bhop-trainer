@@ -1,0 +1,34 @@
+[package]
+name = "bhop"
+version = "0.8.0"
+edition = "2024"
+description = "Bunny hop and air strafe helper for Roblox on the Mac, with an overlay that teaches you how"
+license = "MIT"
+repository = "https://github.com/Infinite-Unknown/bhop"
+publish = false
+
+[dependencies]
+block2 = "0.6"
+core-foundation = "0.10"
+core-graphics = "0.25"
+ctrlc = { version = "3.5", features = ["termination"] }
+dispatch2 = "0.3"
+foreign-types = "0.5"
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "objc2-core-foundation",
+    "NSAccessibilityProtocols", "NSAlert", "NSApplication", "NSAttributedString", "NSBezierPath", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSColorSpace", "NSColorWell",
+    "NSControl", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSLayoutAnchor", "NSLayoutConstraint", "NSMenu", "NSMenuItem",
+    "NSPanel", "NSPopUpButton", "NSResponder", "NSRunningApplication", "NSScreen", "NSSegmentedControl", "NSSlider", "NSStackView", "NSStringDrawing", "NSSwitch", "NSText",
+    "NSTextField", "NSUserInterfaceLayout", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "block2", "objc2-core-foundation",
+    "NSArray", "NSAttributedString", "NSDictionary", "NSEnumerator", "NSGeometry", "NSNotification", "NSOperation", "NSProcessInfo", "NSString", "NSURL",
+    "NSUserDefaults",
+] }
+
+[profile.release]
+lto = true
+codegen-units = 1

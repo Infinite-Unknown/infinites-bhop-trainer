@@ -1,0 +1,101 @@
+//! What the overlay shows, and how it looks. No macOS calls in here.
+
+use crate::coach::Moment;
+use crate::strafe::{Keys, Turn};
+
+/// Smallest and biggest size of one key, in points.
+pub const SIZES: (u32, u32) = (24, 96);
+/// Least and most solid, in percent.
+pub const SOLID: (u32, u32) = (20, 100);
+
+/// Strictest and loosest "too fast" line, in percent.
+pub const LIMITS: (u32, u32) = (50, 200);
+
+/// Everything the user can change about the overlay. It is the same for all configs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub on: bool,
+    pub size: u32,
+    pub solid: u32,
+    /// The color of a key that is down, as 0xRRGGBB.
+    pub color: u32,
+    pub space: bool,
+    /// The mouse, with arrows for the way the screen turns and a bar for how far.
+    pub mouse: bool,
+    /// How strict the "too fast" line is, in percent. More lets the user turn faster.
+    pub limit: u32,
+    /// Put a ring around mistakes, in this color.
+    pub mistakes: bool,
+    pub mistake_color: u32,
+    /// The middle of the overlay on the screen. `None` until the user moves it somewhere.
+    pub place: Option<(i32, i32)>,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            on: true,
+            size: 48,
+            solid: 100,
+            color: 0xFF_FFFF,
+            space: true,
+            mouse: true,
+            limit: 100,
+            mistakes: true,
+            mistake_color: 0xFF_3B30,
+            place: None,
+        }
+    }
+}
+
+/// What the game sees right now, and what a replay shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lit {
+    /// W, A, S and D.
+    pub keys: Keys,
+    pub space: bool,
+    /// The left and right mouse buttons.
+    pub clicks: [bool; 2],
+    pub turn: Option<Turn>,
+    /// How many degrees the screen turned that way so far.
+    pub swung: u32,
+    /// How many more degrees the screen can turn without slowing down. `None` if any.
+    pub room: Option<i32>,
+    pub too_fast: bool,
+    /// A replay that is running.
+    pub play: Option<Moment>,
+}
+
+impl Lit {
+    /// True if this differs from `old` in more than how far the mouse went.
+    pub fn is_news(&self, old: &Self) -> bool {
+        let steady = |lit: &Self| {
+            let play = lit.play.map(|play| Moment { mouse: 0, ..play });
+            Self { swung: 0, room: lit.room.map(|_| 0), play, ..*lit }
+        };
+        steady(self) != steady(old)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_news_but_degrees_are_not() {
+        let play = Moment { step: Some(1), over: 1, mouse: 300, ..Moment::default() };
+        let old = Lit { turn: Some(Turn::Left), swung: 10, room: Some(5), play: Some(play), ..Lit::default() };
+        let moved = Lit { swung: 14, room: Some(2), play: Some(Moment { mouse: 320, ..play }), ..old };
+        assert!(!moved.is_news(&old));
+        for news in [
+            Lit { space: true, ..moved },
+            Lit { turn: Some(Turn::Right), ..moved },
+            Lit { too_fast: true, ..moved },
+            Lit { clicks: [true, false], ..moved },
+            Lit { play: Some(Moment { step: Some(2), over: 2, ..play }), ..moved },
+            Lit { play: Some(Moment { wrong_turn: true, ..play }), ..moved },
+        ] {
+            assert!(news.is_news(&old));
+        }
+    }
+}
