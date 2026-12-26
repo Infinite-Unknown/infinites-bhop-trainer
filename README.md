@@ -4,9 +4,9 @@
 
 # Infinite's Bhop Trainer
 
-**Hop, strafe and actually learn how to bhop. A small Mac app for Roblox, written in Rust.**
+**Auto hop and auto strafe for Roblox on Mac. And it teaches you how to bhop yourself.**
 
-The app itself is simply called **Bhop**.
+Free, open source, high performance, no memory leaks. A native macOS app written in Rust.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-4c7dff)](LICENSE)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-222)
@@ -23,8 +23,10 @@ The app itself is simply called **Bhop**.
 
 ## What it does
 
-- **Auto hop.** Hold Space and it taps Space for you. Slow, normal, fast or your own timing. Add your own buttons, like Mouse 4, each on hold or toggle.
-- **Air strafe.** Hold an arrow key and it presses the W, A, S and D that match your mouse. Or let it swing the screen for you while you only aim.
+Infinite's Bhop Trainer (the app is simply called **Bhop**) is a bunny hop and air strafe macro for Roblox on macOS, with a trainer built in.
+
+- **Auto hop (auto bhop).** Hold Space and it jumps for you, again and again. Slow, normal, fast or your own timing. Add your own buttons, like Mouse 4, each on hold or toggle.
+- **Auto strafe.** Hold an arrow key while you hop. Bhop swings the screen and presses the right W, A, S and D, and you only aim. Want to move the mouse yourself? Then it just matches the keys to your mouse.
 - **Keeps your speed when you change direction.** It remembers which way you are really flying, so it avoids the keys that work as a brake.
 - **Shows the keys on top of the game.** See every key, click and turn. A line on the bar shows how fast you can turn before it slows you down.
 - **Teaches you.** Six short lessons for beginners, plus moves that change direction in all 8 ways.
@@ -40,6 +42,27 @@ The app itself is simply called **Bhop**.
 3. A mistake gets a red ring and tells you what went wrong. Start over and try again.
 
 Use **Auto hop** to practice only the strafes, or **Manual hop** to time every jump yourself.
+
+## Fast, light and out of your way
+
+| | |
+| --- | --- |
+| **Memory** | About 50 MB, and it stays there. No memory leaks. |
+| **CPU while playing** | About 6% of one core, with auto hop, auto strafe and the overlay all on |
+| **CPU at rest** | 0% |
+| **Reaction time** | About 4 ms from your mouse to the key |
+| **Download** | 0.5 MB |
+
+<sub>Measured on an Apple silicon Mac with version 0.8.0: 70 seconds of nonstop hopping and strafing, 1,364 hops and 9,913 mouse moves. Apple's `leaks` tool finds 14 KB from macOS itself when the app starts, and not one byte more after playing.</sub>
+
+It is made to not get in the way of your game:
+
+- **Clicks go through the overlay**, and it never takes the focus away from Roblox. It works in full screen too.
+- **Your mouse always aims.** Auto strafe only adds to it, and gives everything back when you let go.
+- **It sleeps when Roblox is not in front.** Your keys work as always in every other app.
+- **No stuck keys.** It lets go of everything when you stop, switch apps or quit.
+
+The only keys it takes from the game are the ones you pick for it.
 
 ## The app
 
@@ -105,6 +128,36 @@ tccutil reset Accessibility local.bhop
 You can change all of them, and Space can be turned off.
 
 **Does your game already hop while you hold Space?** Turn off the Space switch in the Hop tab. The strafing still works.
+
+## Questions
+
+### How do I auto bhop in Roblox on a Mac?
+
+[Download Bhop](https://github.com/Infinite-Unknown/infinites-bhop-trainer/releases/latest), turn it on in Accessibility, and hold Space in Roblox. It keeps jumping until you let go.
+
+### Is there an auto strafe for Roblox on Mac?
+
+Yes, this one. Hold Space and an arrow key, and it air strafes that way. You can set how far and how often it swings, and a natural look makes every swing a little different.
+
+### Is it like an AutoHotkey bhop script?
+
+It does the same job, but AutoHotkey only runs on Windows. Bhop is a real Mac app, so there is no script to set up.
+
+### How do I learn to bunny hop and air strafe?
+
+Open the **Learn** tab. It starts with what bhop is, then shows each move, lets you try it, and points out your mistakes. Turn auto hop off in the lessons to practice the timing too.
+
+### Does it slow down my game or leak memory?
+
+It uses about 6% of one core while you play, nothing at rest, and its memory does not grow. [See the numbers](#fast-light-and-out-of-your-way).
+
+### Can I get banned for it?
+
+Maybe. It depends on the game, so read [Play fair](#play-fair) first.
+
+### Does it work on Windows, or in other games?
+
+It is Mac only. It is made for Roblox, but you can point it at another app (see [How it works](#how-it-works)).
 
 ## How it works
 
