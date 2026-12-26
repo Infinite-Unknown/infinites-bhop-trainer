@@ -4,7 +4,7 @@ version = "0.8.0"
 edition = "2024"
 description = "Bunny hop and air strafe helper for Roblox on the Mac, with an overlay that teaches you how"
 license = "MIT"
-repository = "https://github.com/Infinite-Unknown/bhop"
+repository = "https://github.com/Infinite-Unknown/infinites-bhop-trainer"
 publish = false
 
 [dependencies]

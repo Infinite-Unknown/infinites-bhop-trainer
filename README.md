@@ -2,14 +2,16 @@
 
 <img src="media/icon.png" width="128" alt="Bhop icon: bunny ears on a space bar">
 
-# Bhop
+# Infinite's Bhop Trainer
 
 **Hop, strafe and actually learn how to bhop. A small Mac app for Roblox, written in Rust.**
+
+The app itself is simply called **Bhop**.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-4c7dff)](LICENSE)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-222)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-d9623b)
-[![Stars](https://img.shields.io/github/stars/Infinite-Unknown/bhop?color=ffc857)](https://github.com/Infinite-Unknown/bhop/stargazers)
+[![Stars](https://img.shields.io/github/stars/Infinite-Unknown/infinites-bhop-trainer?color=ffc857)](https://github.com/Infinite-Unknown/infinites-bhop-trainer/stargazers)
 
 <img src="media/strafe.gif" width="720" alt="Bhop hopping and air strafing. An overlay lights up the keys it presses while the speed goes up">
 
@@ -23,7 +25,7 @@
 
 - **Auto hop.** Hold Space and it taps Space for you. Slow, normal, fast or your own timing. Add your own buttons, like Mouse 4, each on hold or toggle.
 - **Air strafe.** Hold an arrow key and it presses the W, A, S and D that match your mouse. Or let it swing the screen for you while you only aim.
-- **Keeps your speed when you change direction.** It remembers which way you are really flying, so it never presses a key that works as a brake.
+- **Keeps your speed when you change direction.** It remembers which way you are really flying, so it avoids the keys that work as a brake.
 - **Shows the keys on top of the game.** See every key, click and turn. A line on the bar shows how fast you can turn before it slows you down.
 - **Teaches you.** Six short lessons for beginners, plus moves that change direction in all 8 ways.
 
@@ -52,8 +54,8 @@ Save as many configs as you like and give them names. The overlay's size, color,
 You need macOS 14 or newer, Apple's command line tools (`xcode-select --install`) and [Rust](https://rustup.rs). There is no ready-made download yet, so you build it yourself:
 
 ```bash
-git clone https://github.com/Infinite-Unknown/bhop.git
-cd bhop
+git clone https://github.com/Infinite-Unknown/infinites-bhop-trainer.git
+cd infinites-bhop-trainer
 ./bhop-rs/build.sh
 open Bhop.app
 ```
@@ -95,7 +97,7 @@ You can change all of them, and Space can be turned off.
 
 ## How it works
 
-In the air, you only get faster by pushing at a right angle to the way you fly, on the side you are turning to. Push even a bit backwards and you brake, hard. In our test world, going from forward to left with the usual keys dropped the speed from 387 to 32. Bhop follows the real flight direction and picks keys that never brake, so it stayed at 386.
+In the air, you only get faster by pushing at a right angle to the way you fly, on the side you are turning to. Push even a bit backwards and you brake, hard. In our test world, going from forward to left with the usual keys dropped the speed from 387 to 32. Bhop follows the real flight direction and picks keys that do not brake, so it stayed at 386.
 
 | File | What is in it |
 | --- | --- |
@@ -123,12 +125,12 @@ This project has nothing to do with Roblox Corporation or Valve.
 
 ## Credit and stars ⭐
 
-Bhop is free and open source. Use it, change it, build on it. Two things:
+Infinite's Bhop Trainer is free and open source. Use it, change it, build on it. Two things:
 
-- **Give credit.** Keep the [license](LICENSE) with the code, and link back to [this repo](https://github.com/Infinite-Unknown/bhop).
+- **Give credit.** Keep the [license](LICENSE) with the code, and link back to [Infinite's Bhop Trainer](https://github.com/Infinite-Unknown/infinites-bhop-trainer).
 - **Drop a star** if it helped you. It helps other people find it too.
 
-Found a bug or have an idea? [Open an issue](https://github.com/Infinite-Unknown/bhop/issues).
+Found a bug or have an idea? [Open an issue](https://github.com/Infinite-Unknown/infinites-bhop-trainer/issues).
 
 ## Thanks
 
