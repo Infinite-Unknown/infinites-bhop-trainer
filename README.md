@@ -45,7 +45,7 @@ Use **Auto hop** to practice only the strafes, or **Manual hop** to time every j
 
 ## Fast, light and out of your way
 
-| | |
+| Test | Result |
 | --- | --- |
 | **Memory** | About 50 MB, and it stays there. No memory leaks. |
 | **CPU while playing** | About 6% of one core, with auto hop, auto strafe and the overlay all on |
@@ -116,7 +116,8 @@ tccutil reset Accessibility local.bhop
 
 1. Open the **Strafe** tab and click **Measure**.
 2. In Roblox, go to first person or shift lock. Hold <kbd>↑</kbd>, turn one full circle with your mouse, and let go. Bhop now knows your sensitivity, and turns once by itself to show it.
-3. Hold <kbd>Space</kbd> and an arrow key.
+3. For auto strafe, pick **Bhop moves the screen** in the same tab. Otherwise you move the mouse, and Bhop matches the keys to it.
+4. Go back to Roblox and hold <kbd>Space</kbd> and an arrow key.
 
 | Key | What it does |
 | --- | --- |
@@ -137,7 +138,7 @@ You can change all of them, and Space can be turned off.
 
 ### Is there an auto strafe for Roblox on Mac?
 
-Yes, this one. Hold Space and an arrow key, and it air strafes that way. You can set how far and how often it swings, and a natural look makes every swing a little different.
+Yes, this one. Pick **Bhop moves the screen** in the Strafe tab, then hold Space and an arrow key. It air strafes that way for you. You can set how far and how often it swings, and a natural look makes every swing a little different.
 
 ### Is it like an AutoHotkey bhop script?
 
