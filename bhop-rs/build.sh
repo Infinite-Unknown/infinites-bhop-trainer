@@ -9,14 +9,15 @@ if pgrep -xq Bhop; then
     exit 1
 fi
 
-MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release
+# Error messages name source files. This leaves your own folder names out of them.
+RUSTFLAGS="--remap-path-prefix=$HOME=~" MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release
 
 new=target/Bhop.app
 rm -rf "$new"
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
 cp target/release/bhop "$new/Contents/MacOS/Bhop"
 cp app/Info.plist "$new/Contents/Info.plist"
-cp app/AppIcon.icns "$new/Contents/Resources/AppIcon.icns"
+cp app/AppIcon.icns app/Licenses.txt "$new/Contents/Resources/"
 # Sign with your own key if you have one, so macOS keeps the Accessibility permission after a
 # rebuild. The README says how to make it.
 key="Bhop Signing"

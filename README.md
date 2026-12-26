@@ -15,7 +15,7 @@ The app itself is simply called **Bhop**.
 
 <img src="media/strafe.gif" width="720" alt="Bhop hopping and air strafing. An overlay lights up the keys it presses while the speed goes up">
 
-**[▶ Watch the full video (35 seconds)](media/showcase.mp4)**
+**[⬇ Download for Mac](https://github.com/Infinite-Unknown/infinites-bhop-trainer/releases/latest)**  |  **[▶ Watch the video (35 seconds)](media/showcase.mp4)**
 
 <sub>Recorded in a small test world with Counter-Strike's movement, not in Roblox.</sub>
 
@@ -51,7 +51,20 @@ Save as many configs as you like and give them names. The overlay's size, color,
 
 ## Install
 
-You need macOS 14 or newer, Apple's command line tools (`xcode-select --install`) and [Rust](https://rustup.rs). There is no ready-made download yet, so you build it yourself:
+You need a Mac with Apple silicon (M1 or newer) and macOS 14 or newer.
+
+1. Download the zip from the [latest release](https://github.com/Infinite-Unknown/infinites-bhop-trainer/releases/latest) and open it.
+2. Move **Bhop** to your Applications folder. Do this first, or macOS may forget the permission in step 4.
+3. Open it. macOS stops you the first time, because Apple has not checked this app. Click **Done**, go to System Settings → Privacy & Security, scroll down and click **Open Anyway**.
+4. Turn on **Bhop** in System Settings → Privacy & Security → Accessibility.
+
+Bhop needs step 4 to see the keys you hold and to press keys for you. It only acts while Roblox is in front, and it never sends anything over the internet. You don't have to take my word for it: all the code is here, and you can build it yourself.
+
+<details>
+<summary><b>Build it yourself</b></summary>
+<br>
+
+You need Apple's command line tools (`xcode-select --install`) and [Rust](https://rustup.rs). This should work on Intel Macs too, but nobody has tried it yet.
 
 ```bash
 git clone https://github.com/Infinite-Unknown/infinites-bhop-trainer.git
@@ -60,9 +73,7 @@ cd infinites-bhop-trainer
 open Bhop.app
 ```
 
-Then turn on **Bhop** in System Settings → Privacy & Security → Accessibility. Bhop needs this to see the keys you hold and to press keys for you. It only acts while Roblox is in front, and it never sends anything over the internet.
-
-Only tested on Apple silicon so far.
+</details>
 
 <details>
 <summary><b>Keep the permission after a rebuild</b></summary>
@@ -135,6 +146,8 @@ Found a bug or have an idea? [Open an issue](https://github.com/Infinite-Unknown
 ## Thanks
 
 These guides explained how strafing really works: [KZ-Rush on strafe physics](https://kz-rush.com/en/page/strafe-physics), [QuakeWorld on bunny hopping](https://quakeworld.nu/wiki/Bunnyhop), the [Momentum Mod docs](https://docs.momentum-mod.org/guide/gamemodes/bhop/) and [KiD-TAS](https://github.com/kidfearless/KiD-TAS).
+
+Bhop is built with [objc2](https://github.com/madsmtm/objc2), [core-graphics](https://github.com/servo/core-foundation-rs) and other great Rust packages. All of them and their licenses are in [`Licenses.txt`](bhop-rs/app/Licenses.txt), and inside the app.
 
 ## License
 
