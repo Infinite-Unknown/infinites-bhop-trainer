@@ -1,6 +1,7 @@
 //! The app's window and menus.
 
 use std::cell::{OnceCell, RefCell};
+use std::fs;
 use std::time::Instant;
 
 use dispatch2::DispatchQueue;
@@ -12,8 +13,8 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationDelegate,
     NSBackingStoreType, NSButton, NSColor, NSColorSpace, NSColorWell, NSColorWellStyle, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSImage,
-    NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation, NSMenu, NSMenuItem,
-    NSPopUpButton, NSSegmentDistribution, NSSegmentedControl, NSSlider, NSStackView, NSSwitch,
+    NSLayoutAttribute, NSLayoutConstraint, NSMenu, NSMenuItem,
+    NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSSavePanel, NSSegmentDistribution, NSSegmentedControl, NSSlider, NSStackView, NSSwitch,
     NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectView, NSWindow,
     NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
@@ -23,16 +24,16 @@ use objc2_foundation::{
     NSString, NSURL, ns_string,
 };
 
-use crate::configs::Configs;
+use crate::configs::{Config, Configs};
 use crate::controls::*;
 use crate::hop::{
     self, ANGLES, CUSTOM, Input, MAX_BUTTONS, MAX_FILTER, MAX_MS, MAX_RANDOM, MIN_MS, Measure, Mode, PRESETS, Pick,
-    SWINGS, Settings, Timing,
+    STOP_TIMES, SWINGS, Settings, Timing,
 };
-use crate::learn::{Lesson, PAGES, SPEEDS, WAYS};
-use crate::look::{LIMITS, Look, SIZES, SOLID};
-use crate::overlay::{self, Keycaps, Kind};
-use crate::pictures::{Trail, Weave};
+use crate::learn::{LEVELS, Lesson, Level, PAGES, SHOOTING, SPEEDS, WAYS};
+use crate::look::{LIMITS, Look, SHOT_TIMES, SIZES, SOLID};
+use crate::overlay::{self, Extra, Keycaps, Kind};
+use crate::pictures::{Stop, Trail, Weave};
 use crate::strafe::{self, Turn};
 use crate::{finish_hopping, keys, settings};
 
@@ -41,9 +42,8 @@ const MARGIN: f64 = 24.0;
 const INNER: f64 = WIDTH - 2.0 * MARGIN;
 /// The switch or X at the end of each hop button row, so everything lines up.
 const LAST_COLUMN: f64 = 54.0;
-/// Menu items that are not configs. Configs use their place in the list.
-const RENAME: isize = -1;
-const DELETE: isize = -2;
+/// Config files are called like "Base.bhop".
+const FILE_ENDING: &str = "bhop";
 const PERMISSION_PAGE: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
@@ -51,9 +51,10 @@ const PERMISSION_PAGE: &str =
 struct Parts {
     window: Retained<NSWindow>,
     tabs: Retained<NSSegmentedControl>,
-    /// What shows on each tab: Hop, Strafe, Visual and Learn.
-    pages: [Vec<Retained<NSView>>; 4],
+    /// What shows on each tab: Hop, Strafe, Shoot, Visual, Learn and Config.
+    pages: [Vec<Retained<NSView>>; 6],
     strafe: StrafeTab,
+    shoot: ShootTab,
     visual: VisualTab,
     learn: LearnTab,
     trail: Retained<Trail>,
@@ -62,6 +63,7 @@ struct Parts {
     status: Retained<NSTextField>,
     allow: Retained<NSButton>,
     config: Retained<NSPopUpButton>,
+    delete: Retained<NSButton>,
     /// The config names now in the menu.
     names: RefCell<Vec<String>>,
     speed: Retained<NSSegmentedControl>,
@@ -77,16 +79,17 @@ struct Parts {
     hint: Retained<NSTextField>,
 }
 
-/// The first tab that is about the overlay.
-const VISUAL: isize = 2;
-
-/// The place of the last tab.
-const LEARN: isize = 3;
+/// The places of the tabs that show the overlay.
+const VISUAL: isize = 3;
+const LEARN: isize = 4;
+/// The second page of the Visual tab.
+const SHOTS: isize = 1;
 
 struct LearnTab {
     picture: Retained<Keycaps>,
     switch: Retained<NSSwitch>,
-    /// Simple or Advanced
+    title: Retained<NSTextField>,
+    /// Simple, Advanced or Shooting
     level: Retained<NSSegmentedControl>,
     heading: Retained<NSTextField>,
     text: Retained<NSTextField>,
@@ -97,6 +100,8 @@ struct LearnTab {
     /// Who hops: Bhop or the user.
     hop: Retained<NSSegmentedControl>,
     hop_hint: Retained<NSTextField>,
+    /// The last row of all. What it says depends on the level.
+    hint: Retained<NSTextField>,
     speed: Slider,
     /// The key that shows it, and the one for the next.
     keys: [Retained<NSButton>; 2],
@@ -105,6 +110,9 @@ struct LearnTab {
 struct VisualTab {
     picture: Retained<Keycaps>,
     switch: Retained<NSSwitch>,
+    /// Keys or Shots, and what shows on each of them.
+    page: Retained<NSSegmentedControl>,
+    pages: [Retained<NSStackView>; 2],
     size: Slider,
     solid: Slider,
     color: Retained<NSColorWell>,
@@ -112,6 +120,13 @@ struct VisualTab {
     mouse: Retained<NSSwitch>,
     direction: Retained<NSSwitch>,
     speed: Retained<NSSwitch>,
+    /// The same as the big switch on the Shoot tab.
+    shots: Retained<NSSwitch>,
+    /// Words, a ring, or both.
+    show: Retained<NSSegmentedControl>,
+    tips: Retained<NSSwitch>,
+    shot_color: Retained<NSColorWell>,
+    stay: Slider,
     limit: Slider,
     mistakes: Retained<NSSwitch>,
     mistake_color: Retained<NSColorWell>,
@@ -134,6 +149,16 @@ struct StrafeTab {
     full_turn: Retained<NSTextField>,
     measure: Retained<NSButton>,
     measure_hint: Retained<NSTextField>,
+}
+
+struct ShootTab {
+    picture: Retained<Stop>,
+    switch: Retained<NSSwitch>,
+    score: Retained<NSTextField>,
+    score_hint: Retained<NSTextField>,
+    stopper: Retained<NSSwitch>,
+    clicker: Retained<NSSwitch>,
+    time: Slider,
 }
 
 struct ButtonRow {
@@ -159,31 +184,64 @@ define_class!(
 
         #[unsafe(method(configPicked:))]
         fn config_picked(&self, sender: &NSPopUpButton) {
-            let name = hop::state().configs.name().to_owned();
-            let picked = sender.selectedItem().map(|item| item.tag());
-            self.refresh(); // so the menu says the config's name, not "Rename…"
-            match picked {
-                Some(RENAME) => {
-                    if let Some(name) = ask_name("Rename config", "Rename", &name, self.mtm()) {
-                        self.change_configs(|configs| configs.rename(&name));
-                    }
-                }
-                Some(DELETE) => {
-                    if confirm_delete(&name, self.mtm()) {
-                        self.change_configs(Configs::remove);
-                    }
-                }
-                Some(index) => {
-                    self.change_configs(|configs| configs.select(index.try_into().unwrap_or(0)));
-                }
-                None => {}
-            }
+            let index = usize::try_from(sender.indexOfSelectedItem()).unwrap_or(0);
+            self.change_configs(|configs| configs.select(index));
         }
 
         #[unsafe(method(newConfig:))]
         fn new_config(&self, _sender: &NSButton) {
             if let Some(name) = ask_name("New config", "Create", "", self.mtm()) {
                 self.change_configs(|configs| configs.add(&name));
+            }
+        }
+
+        #[unsafe(method(renameConfig:))]
+        fn rename_config(&self, _sender: &NSButton) {
+            let name = hop::state().configs.name().to_owned();
+            if let Some(name) = ask_name("Rename config", "Rename", &name, self.mtm()) {
+                self.change_configs(|configs| configs.rename(&name));
+            }
+        }
+
+        #[unsafe(method(deleteConfig:))]
+        fn delete_config(&self, _sender: &NSButton) {
+            let name = hop::state().configs.name().to_owned();
+            if confirm_delete(&name, self.mtm()) {
+                self.change_configs(Configs::remove);
+            }
+        }
+
+        #[unsafe(method(exportConfig:))]
+        fn export_config(&self, _sender: &NSButton) {
+            let config = {
+                let state = hop::state();
+                state.configs.list()[state.configs.current()].clone()
+            };
+            let panel = NSSavePanel::savePanel(self.mtm());
+            // These two have a meaning in file names.
+            let name = config.name.replace(['/', ':'], "-");
+            panel.setNameFieldStringValue(&NSString::from_str(&format!("{name}.{FILE_ENDING}")));
+            panel.setPrompt(Some(ns_string!("Export")));
+            if panel.runModal() == NSModalResponseOK
+                && let Some(path) = panel.URL().and_then(|url| url.path())
+                && let Err(problem) = fs::write(path.to_string(), settings::to_file(&config))
+            {
+                tell("Bhop could not save the file.", &problem.to_string(), self.mtm());
+            }
+        }
+
+        #[unsafe(method(importConfig:))]
+        fn import_config(&self, _sender: &NSButton) {
+            let panel = NSOpenPanel::openPanel(self.mtm());
+            panel.setPrompt(Some(ns_string!("Import")));
+            panel.setMessage(Some(ns_string!("Pick a config that was exported from Bhop.")));
+            if panel.runModal() != NSModalResponseOK {
+                return;
+            }
+            let Some(path) = panel.URL().and_then(|url| url.path()) else { return };
+            match read_config(&path.to_string()) {
+                Some(config) => self.change_configs(|configs| configs.take(config)),
+                None => tell("This is not a Bhop config.", "Pick a file that Bhop made with Export.", self.mtm()),
             }
         }
 
@@ -282,6 +340,62 @@ define_class!(
             });
         }
 
+        /// Any control on the Shoot tab changed, so read them all.
+        #[unsafe(method(shootChanged:))]
+        fn shoot_changed(&self, _sender: &AnyObject) {
+            let shoot = &self.parts().shoot;
+            let is_on = |switch: &NSSwitch| switch.state() == NSControlStateValueOn;
+            self.change(|settings| {
+                settings.shots_on = is_on(&shoot.switch);
+                settings.stop_on = is_on(&shoot.stopper);
+                settings.click_on = is_on(&shoot.clicker);
+                settings.stop_time = shoot.time.amount();
+            });
+        }
+
+        #[unsafe(method(shotsSwitched:))]
+        fn shots_switched(&self, sender: &NSSwitch) {
+            let on = sender.state() == NSControlStateValueOn;
+            self.change(|settings| settings.shots_on = on);
+        }
+
+        /// Any control for how a checked shot looks changed, so read them all.
+        #[unsafe(method(shotLookChanged:))]
+        fn shot_look_changed(&self, _sender: &AnyObject) {
+            let visual = &self.parts().visual;
+            self.change_look(|look| {
+                let show = visual.show.selectedSegment();
+                (look.shot_words, look.shot_ring) = (show != 1, show != 0);
+                look.shot_tips = visual.tips.state() == NSControlStateValueOn;
+                look.shot_color = number_of(&visual.shot_color.color()).unwrap_or(look.shot_color);
+                look.shot_time = visual.stay.amount();
+            });
+        }
+
+        #[unsafe(method(visualPagePicked:))]
+        fn visual_page_picked(&self, _sender: &NSSegmentedControl) {
+            let visual = &self.parts().visual;
+            for (at, page) in visual.pages.iter().enumerate() {
+                page.setHidden(visual.page.selectedSegment() != at as isize);
+            }
+            fit(&self.parts().window);
+            self.refresh();
+        }
+
+        /// The small arrow next to a slider.
+        #[unsafe(method(resetSlider:))]
+        fn reset_slider(&self, sender: &NSButton) {
+            reset_slider(sender);
+        }
+
+        /// Goes to the shooting lessons.
+        #[unsafe(method(learnToShoot:))]
+        fn learn_to_shoot(&self, _sender: &NSButton) {
+            self.parts().tabs.setSelectedSegment(LEARN);
+            self.show_tab();
+            self.change_lesson(|lesson| lesson.level = Level::Shooting);
+        }
+
         #[unsafe(method(naturalSwitched:))]
         fn natural_switched(&self, sender: &NSSwitch) {
             let on = sender.state() == NSControlStateValueOn;
@@ -331,7 +445,8 @@ define_class!(
             let way = |menu: &NSPopUpButton| usize::try_from(menu.indexOfSelectedItem()).unwrap_or(0);
             self.change_lesson(|lesson| {
                 lesson.on = learn.switch.state() == NSControlStateValueOn;
-                lesson.advanced = learn.level.selectedSegment() == 1;
+                let level = usize::try_from(learn.level.selectedSegment()).unwrap_or(0);
+                lesson.level = LEVELS.get(level).copied().unwrap_or(lesson.level);
                 lesson.by_hand = learn.hop.selectedSegment() == 1;
                 lesson.from = way(&learn.from);
                 lesson.to = way(&learn.to);
@@ -397,7 +512,7 @@ define_class!(
         fn overlay_moved(&self, _note: &NSNotification) {
             let (look, showing) = {
                 let state = hop::state();
-                (state.look.clone(), state.is_showing())
+                (state.configs.settings().look.clone(), extra(&state))
             };
             if let Some(place) = overlay::dragged_to(&look, showing) {
                 self.change_look(|look| look.place = Some(place));
@@ -418,38 +533,42 @@ impl Controller {
 
     /// Changes the configs, saves them, and shows the result.
     fn change_configs(&self, change: impl FnOnce(&mut Configs)) {
-        let saved = keys::update(|state| {
+        self.change_state(|state| {
             state.stop();
             change(&mut state.configs);
-            state.configs.clone()
         });
-        settings::save(&saved);
         self.refresh();
     }
 
-    /// Changes the lesson, saves it, and shows the result. Something else to learn also stops
-    /// the replay of the old one.
+    /// Changes the lesson, saves it, and shows the result.
     fn change_lesson(&self, change: impl FnOnce(&mut Lesson)) {
-        let lesson = keys::update(|state| {
-            let old = (state.lesson.steps(), state.lesson.by_hand);
-            change(&mut state.lesson);
-            if (state.lesson.steps(), state.lesson.by_hand) != old {
-                state.stop_showing();
-            }
-            state.lesson.clone()
-        });
-        settings::save_lesson(&lesson);
+        self.change_state(|state| change(&mut state.configs.settings_mut().lesson));
         self.refresh();
     }
 
     /// Changes the overlay, saves it, and shows the result.
     fn change_look(&self, change: impl FnOnce(&mut Look)) {
-        let look = hop::update(|state| {
-            change(&mut state.look);
-            state.look.clone()
-        });
-        settings::save_look(&look);
+        self.change_state(|state| change(&mut state.configs.settings_mut().look));
+        let look = hop::state().configs.settings().look.clone();
         self.show_look(&look);
+    }
+
+    /// Changes something and saves it. If there is something else to learn now, that also stops
+    /// the replay of the old one.
+    fn change_state(&self, change: impl FnOnce(&mut hop::State)) {
+        let saved = keys::update(|state| {
+            let lesson = |state: &hop::State| {
+                let lesson = &state.configs.settings().lesson;
+                (lesson.steps(), lesson.by_hand)
+            };
+            let old = lesson(state);
+            change(state);
+            if lesson(state) != old {
+                state.stop_showing();
+            }
+            state.configs.clone()
+        });
+        settings::save(&saved);
     }
 
     /// Makes the overlay and the Visual tab match the current state.
@@ -458,26 +577,36 @@ impl Controller {
         let visual = &parts.visual;
         let on_off = |on| if on { NSControlStateValueOn } else { NSControlStateValueOff };
         visual.switch.setState(on_off(look.on));
-        visual.size.show(look.size, &format!("{}%", look.size * 100 / Look::default().size));
-        visual.solid.show(look.solid, &format!("{}%", look.solid));
+        visual.size.show(look.size, |size| format!("{}%", size * 100 / Look::default().size));
+        visual.solid.show(look.solid, percent);
         visual.space.setState(on_off(look.space));
         visual.mouse.setState(on_off(look.mouse));
         visual.direction.setState(on_off(look.direction));
         visual.speed.setState(on_off(look.speed));
-        visual.limit.show(look.limit, &format!("{}%", look.limit));
+        visual.limit.show(look.limit, percent);
         visual.mistakes.setState(on_off(look.mistakes));
-        for (well, color) in [(&visual.color, look.color), (&visual.mistake_color, look.mistake_color)] {
+        visual.show.setSelectedSegment(if look.shot_words && look.shot_ring { 2 } else { isize::from(look.shot_ring) });
+        visual.tips.setState(on_off(look.shot_tips));
+        visual.tips.setEnabled(look.says_shots());
+        visual.stay.show(look.shot_time, |time| format!("{:.1} s", f64::from(time) / 1000.0));
+        let wells = [
+            (&visual.color, look.color),
+            (&visual.mistake_color, look.mistake_color),
+            (&visual.shot_color, look.shot_color),
+        ];
+        for (well, color) in wells {
             if number_of(&well.color()) != Some(color) {
                 well.setColor(&overlay::rgb(color));
             }
         }
         let (showing, in_game) = {
             let state = hop::state();
-            (state.is_showing(), state.in_game)
+            (extra(&state), state.in_game)
         };
         let app = NSApplication::sharedApplication(self.mtm());
         let preview = app.isActive() && parts.tabs.selectedSegment() == VISUAL;
         overlay::update(look, showing, in_game, preview, self.mtm());
+        visual.picture.show_shots(showing.shots && visual.page.selectedSegment() == SHOTS);
         visual.picture.refresh();
         parts.learn.picture.refresh();
     }
@@ -486,17 +615,22 @@ impl Controller {
         let learn = &self.parts().learn;
         let text = |field: &NSTextField, text: &str| field.setStringValue(&NSString::from_str(text));
         learn.switch.setState(if lesson.on { NSControlStateValueOn } else { NSControlStateValueOff });
-        learn.level.setSelectedSegment(isize::from(lesson.advanced));
-        let old = (learn.ways.isHidden(), learn.text.stringValue().to_string());
-        if lesson.advanced {
+        learn.level.setSelectedSegment(lesson.level as isize);
+        let shooting = lesson.level == Level::Shooting;
+        text(&learn.title, if shooting { "Learn to shoot" } else { "Learn to bhop" });
+        let old = (learn.ways.isHidden(), learn.hop.isHidden(), learn.text.stringValue().to_string());
+        if let Some(page) = lesson.page() {
+            let (at, all) = if shooting { (lesson.shot, SHOOTING.len()) } else { (lesson.page, PAGES.len()) };
+            text(&learn.heading, &format!("{} of {all}: {}", at + 1, page.title));
+            text(&learn.text, page.text);
+        } else {
             text(&learn.heading, "Change direction");
             text(&learn.text, if lesson.from == lesson.to { SAME_WAY } else { NEW_WAY });
-        } else {
-            let page = &PAGES[lesson.page];
-            text(&learn.heading, &format!("{} of {}: {}", lesson.page + 1, PAGES.len(), page.title));
-            text(&learn.text, page.text);
         }
-        learn.ways.setHidden(!lesson.advanced);
+        learn.ways.setHidden(lesson.level != Level::Advanced);
+        learn.hop.setHidden(shooting);
+        learn.hop_hint.setHidden(shooting);
+        text(&learn.hint, if shooting { SHOOT_HINT } else { BHOP_HINT });
         learn.from.selectItemAtIndex(lesson.from as isize);
         learn.to.selectItemAtIndex(lesson.to as isize);
         learn.hop.setSelectedSegment(isize::from(lesson.by_hand));
@@ -506,21 +640,21 @@ impl Controller {
             "Hold Space, and Bhop hops for you."
         };
         text(&learn.hop_hint, hop_hint);
-        learn.speed.show(lesson.speed, &format!("{}%", lesson.speed));
+        learn.speed.show(lesson.speed, percent);
         for (job, (button, key)) in learn.keys.iter().zip(lesson.keys).enumerate() {
             let waiting = picking == Some(Pick::LessonKey(job));
             let title = if waiting { "Press a key".to_owned() } else { keys::name(key) };
             button.setTitle(&NSString::from_str(&title));
             button.setEnabled(ready);
         }
-        if old != (learn.ways.isHidden(), learn.text.stringValue().to_string()) {
+        if old != (learn.ways.isHidden(), learn.hop.isHidden(), learn.text.stringValue().to_string()) {
             fit(&self.parts().window);
         }
     }
 
     /// Makes the window match the current state.
     fn refresh(&self) {
-        let look = hop::state().look.clone();
+        let look = hop::state().configs.settings().look.clone();
         self.show_look(&look);
         let (configs, ready, in_game, hopping, picking, measure) = {
             let s = hop::state();
@@ -528,8 +662,7 @@ impl Controller {
         };
         let now = configs.settings();
         let parts = self.parts();
-        let lesson = hop::state().lesson.clone();
-        self.show_lesson(&lesson, ready, picking);
+        self.show_lesson(&now.lesson, ready, picking);
         self.show_configs(&configs);
         let timing = now.timing();
         let text = |field: &NSTextField, text: &str| field.setStringValue(&NSString::from_str(text));
@@ -553,10 +686,13 @@ impl Controller {
         parts.allow.setHidden(ready);
 
         parts.speed.setSelectedSegment(now.speed as isize);
-        parts.press.show(timing.down, &format!("{} ms", timing.down));
-        parts.gap.show(timing.up, &format!("{} ms", timing.up));
-        let random = if now.random > 0 { format!("±{}%", now.random) } else { "Off".to_owned() };
-        parts.random.show(now.random, &random);
+        parts.press.show(timing.down, ms);
+        parts.gap.show(timing.up, ms);
+        if now.speed != CUSTOM {
+            parts.press.hide_reset(); // the user picked these on purpose
+            parts.gap.hide_reset();
+        }
+        parts.random.show(now.random, |random| if random > 0 { format!("±{random}%") } else { "Off".to_owned() });
 
         let on_off = |on| if on { NSControlStateValueOn } else { NSControlStateValueOff };
         parts.space_switch.setState(on_off(now.space_on));
@@ -596,15 +732,35 @@ impl Controller {
                 "Hold two keys at once to strafe at 45°."
             },
         );
-        strafe.filter.show(now.strafe_filter, &format!("{} px", now.strafe_filter));
+        strafe.filter.show(now.strafe_filter, |filter| format!("{filter} px"));
         if strafe.auto.isHidden() == now.strafe_auto {
             strafe.auto.setHidden(!now.strafe_auto);
             strafe.filter.row.setHidden(now.strafe_auto);
             fit(&parts.window);
         }
-        strafe.angle.show(now.strafe_angle, &format!("±{}°", now.strafe_angle));
-        strafe.swings.show(now.strafe_swings, &format!("{} a sec", now.strafe_swings));
+        strafe.angle.show(now.strafe_angle, |angle| format!("±{angle}°"));
+        strafe.swings.show(now.strafe_swings, |swings| format!("{swings} a sec"));
         strafe.natural.setState(on_off(now.strafe_natural));
+
+        let shoot = &parts.shoot;
+        shoot.switch.setState(on_off(now.shots_on));
+        parts.visual.shots.setState(on_off(now.shots_on));
+        shoot.stopper.setState(on_off(now.stop_on));
+        shoot.clicker.setState(on_off(now.click_on));
+        shoot.time.show(now.stop_time, ms);
+        shoot.picture.setNeedsDisplay(true);
+        let (good, all) = hop::state().shots.score();
+        text(&shoot.score, &if all == 0 { "None yet".to_owned() } else { format!("{good} of {all} good") });
+        text(
+            &shoot.score_hint,
+            if !now.shots_on {
+                "Turn it on, and Bhop says after each click if you stood still."
+            } else if !look.on {
+                "Turn on \"Show the keys in the game\" in the Visual tab to see it."
+            } else {
+                "Change how it looks in the Visual tab, under Shots."
+            },
+        );
 
         let forward = keys::name(now.strafe_keys[0]);
         text(&strafe.full_turn, &format!("{} px", now.full_turn));
@@ -637,21 +793,14 @@ impl Controller {
         if !names.iter().eq(configs.list().iter().map(|config| &config.name)) {
             *names = configs.list().iter().map(|config| config.name.clone()).collect();
             let menu = NSMenu::new(self.mtm());
-            menu.setAutoenablesItems(false);
-            let add = |title: &str, tag: isize| {
+            // Not with `addItemWithTitle` of the button, because that drops names it has already.
+            for name in names.iter() {
                 let item = NSMenuItem::new(self.mtm());
-                item.setTitle(&NSString::from_str(title));
-                item.setTag(tag);
+                item.setTitle(&NSString::from_str(name));
                 menu.addItem(&item);
-                item
-            };
-            for (index, name) in names.iter().enumerate() {
-                add(name, index as isize);
             }
-            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-            add("Rename…", RENAME);
-            add("Delete…", DELETE).setEnabled(names.len() > 1);
             parts.config.setMenu(Some(&menu));
+            parts.delete.setEnabled(names.len() > 1);
         }
         parts.config.selectItemAtIndex(configs.current() as isize);
     }
@@ -682,7 +831,7 @@ impl Controller {
 fn ask_name(title: &str, button: &str, name: &str, mtm: MainThreadMarker) -> Option<String> {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(title));
-    alert.setInformativeText(ns_string!("It keeps its own speed, buttons and strafe keys."));
+    alert.setInformativeText(ns_string!("It holds everything: all tabs, keys and looks."));
     alert.addButtonWithTitle(&NSString::from_str(button));
     alert.addButtonWithTitle(ns_string!("Cancel"));
     let field = NSTextField::textFieldWithString(&NSString::from_str(name), mtm);
@@ -701,6 +850,19 @@ fn confirm_delete(name: &str, mtm: MainThreadMarker) -> bool {
     alert.addButtonWithTitle(ns_string!("Delete")).setHasDestructiveAction(true);
     alert.addButtonWithTitle(ns_string!("Cancel"));
     alert.runModal() == NSAlertFirstButtonReturn
+}
+
+fn tell(what: &str, more: &str, mtm: MainThreadMarker) {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(what));
+    alert.setInformativeText(&NSString::from_str(more));
+    alert.runModal();
+}
+
+/// `None` if there is no config in this file.
+fn read_config(path: &str) -> Option<Config> {
+    let small = fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= settings::BIGGEST_FILE);
+    settings::from_file(&small.then(|| fs::read_to_string(path).ok())??)
 }
 
 /// Starts waiting for a key, or stops if we were already waiting for this one.
@@ -777,7 +939,7 @@ pub fn open(app: &NSApplication, mtm: MainThreadMarker) {
 }
 
 fn build(controller: &Controller, mtm: MainThreadMarker) -> Parts {
-    let tabs = segments(&["Hop", "Strafe", "Visual", "Learn"], sel!(tabPicked:), controller, mtm);
+    let tabs = segments(&["Hop", "Strafe", "Shoot", "Visual", "Learn", "Config"], sel!(tabPicked:), controller, mtm);
     tabs.setSegmentDistribution(NSSegmentDistribution::FillEqually);
     tabs.setSelectedSegment(0);
     tabs.setAccessibilityLabel(Some(ns_string!("Tab")));
@@ -791,18 +953,6 @@ fn build(controller: &Controller, mtm: MainThreadMarker) -> Parts {
     let status_row = row(&[&dot, &status, &spacer(mtm), &allow], mtm);
     status_row.setSpacing(6.0);
 
-    let config = NSPopUpButton::new(mtm);
-    // SAFETY: the controller outlives the menu button, and the method takes one.
-    unsafe {
-        config.setTarget(Some(controller));
-        config.setAction(Some(sel!(configPicked:)));
-    }
-    config.setAccessibilityLabel(Some(ns_string!("Config")));
-    let new_config = button(ns_string!("New config"), sel!(newConfig:), controller, mtm);
-    // Let the menu button take all the room that is left.
-    config.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
-    config.setContentCompressionResistancePriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
-    let config_row = row(&[&config, &new_config], mtm);
 
     let mut names: Vec<_> = PRESETS.iter().map(|preset| preset.0).collect();
     names.push("Custom");
@@ -811,12 +961,16 @@ fn build(controller: &Controller, mtm: MainThreadMarker) -> Parts {
     speed.setAccessibilityLabel(Some(ns_string!("Speed")));
     let ms = (MIN_MS, MAX_MS);
     let custom = sel!(sliderMoved:);
-    let press = slider(ns_string!("Press"), ns_string!("How long space stays down"), ms, custom, controller, mtm);
-    let gap = slider(ns_string!("Gap"), ns_string!("How long to wait before the next tap"), ms, custom, controller, mtm);
+    let normal = Settings::default();
+    let meaning = ns_string!("How long space stays down");
+    let press = slider(ns_string!("Press"), meaning, ms, normal.custom.down, custom, controller, mtm);
+    let meaning = ns_string!("How long to wait before the next tap");
+    let gap = slider(ns_string!("Gap"), meaning, ms, normal.custom.up, custom, controller, mtm);
     let random = slider(
         ns_string!("Random"),
         ns_string!("How much each press and gap can change"),
         (0, MAX_RANDOM),
+        normal.random,
         sel!(randomMoved:),
         controller,
         mtm,
@@ -860,26 +1014,35 @@ fn build(controller: &Controller, mtm: MainThreadMarker) -> Parts {
     let weave = Weave::new(mtm);
     let (strafe, strafe_title, strafe_controls) = strafe_tab(controller, mtm);
 
+    let (shoot, shoot_title, shoot_controls) = shoot_tab(controller, mtm);
+
     let (visual, visual_title, visual_controls) = visual_tab(controller, mtm);
 
     let (learn, learn_title, learn_controls) = learn_tab(controller, mtm);
 
-    let rows: [(&NSView, f64); 15] = [
+    let config_title = label(ns_string!("One config for everything"), 22.0, semibold(), mtm);
+    let (config, delete, config_controls) = config_tab(controller, mtm);
+
+    let rows: [(&NSView, f64); 19] = [
         (&tabs, 16.0),
         (&trail, 16.0),
         (&weave, 16.0),
+        (&shoot.picture, 16.0),
         (&visual.picture, 16.0),
         (&learn.picture, 16.0),
         (&rate, 4.0),
         (&strafe_title, 4.0),
+        (&shoot_title, 4.0),
         (&visual_title, 4.0),
         (&learn_title, 4.0),
+        (&config_title, 4.0),
         (&status_row, 20.0),
-        (&config_row, 12.0),
         (&hop_controls, 0.0),
         (&strafe_controls, 0.0),
+        (&shoot_controls, 0.0),
         (&visual_controls, 0.0),
         (&learn_controls, 0.0),
+        (&config_controls, 0.0),
     ];
     let stack = column(&rows, mtm);
     stack.setEdgeInsets(NSEdgeInsets { top: 44.0, left: MARGIN, bottom: 22.0, right: MARGIN });
@@ -887,10 +1050,12 @@ fn build(controller: &Controller, mtm: MainThreadMarker) -> Parts {
         fix_width(view, INNER);
     }
     let pages = [
-        vec![view(&trail), view(&rate), view(&config_row), view(&hop_controls)],
-        vec![view(&weave), view(&strafe_title), view(&config_row), view(&strafe_controls)],
+        vec![view(&trail), view(&rate), view(&hop_controls)],
+        vec![view(&weave), view(&strafe_title), view(&strafe_controls)],
+        vec![view(&shoot.picture), view(&shoot_title), view(&shoot_controls)],
         vec![view(&visual.picture), view(&visual_title), view(&visual_controls)],
         vec![view(&learn.picture), view(&learn_title), view(&learn_controls)],
+        vec![view(&config_title), view(&config_controls)],
     ];
 
     // SAFETY: a normal window, and `setReleasedWhenClosed(false)` keeps it ours to free.
@@ -932,6 +1097,7 @@ fn build(controller: &Controller, mtm: MainThreadMarker) -> Parts {
         tabs,
         pages,
         strafe,
+        shoot,
         visual,
         learn,
         trail,
@@ -940,6 +1106,7 @@ fn build(controller: &Controller, mtm: MainThreadMarker) -> Parts {
         status,
         allow,
         config,
+        delete,
         names: RefCell::new(Vec::new()),
         speed,
         press,
@@ -1016,17 +1183,20 @@ fn strafe_tab(
         hint
     };
     let hint = faint();
+    let normal = Settings::default();
     let filter = slider(
         ns_string!("Filter"),
         ns_string!("Ignores mouse wobbles smaller than this"),
         (1, MAX_FILTER),
+        normal.strafe_filter,
         sel!(filterMoved:),
         controller,
         mtm,
     );
-    let swing = |name, meaning, range| slider(name, meaning, range, sel!(swingMoved:), controller, mtm);
-    let angle = swing(ns_string!("Angle"), ns_string!("How far the screen swings to each side"), ANGLES);
-    let swings = swing(ns_string!("Swings"), ns_string!("How often the screen goes from side to side"), SWINGS);
+    let swing =
+        |name, meaning, range, normal| slider(name, meaning, range, normal, sel!(swingMoved:), controller, mtm);
+    let angle = swing(ns_string!("Angle"), ns_string!("How far the screen swings to each side"), ANGLES, normal.strafe_angle);
+    let swings = swing(ns_string!("Swings"), ns_string!("How often the screen goes from side to side"), SWINGS, normal.strafe_swings);
     let natural = switch(ns_string!("Natural look"), sel!(naturalSwitched:), controller, mtm);
     let natural_name = label(ns_string!("Natural look"), 13.0, regular(), mtm);
     let natural_row = row(&[&natural_name, &spacer(mtm), &natural], mtm);
@@ -1060,6 +1230,81 @@ fn strafe_tab(
     (tab, title_row, controls)
 }
 
+/// A small button that shows a color and lets the user pick another one.
+fn color_well(meaning: &NSString, action: Sel, controller: &Controller, mtm: MainThreadMarker) -> Retained<NSColorWell> {
+    let well = NSColorWell::new(mtm);
+    well.setColorWellStyle(NSColorWellStyle::Minimal);
+    // SAFETY: the controller outlives the color button, and the method takes any control.
+    unsafe {
+        well.setTarget(Some(controller));
+        well.setAction(Some(action));
+    }
+    well.setAccessibilityLabel(Some(meaning));
+    well
+}
+
+/// Makes the Shoot tab. Returns the parts that change, its title row, and its controls.
+fn shoot_tab(
+    controller: &Controller,
+    mtm: MainThreadMarker,
+) -> (ShootTab, Retained<NSStackView>, Retained<NSStackView>) {
+    let changed = sel!(shootChanged:);
+    let title = label(ns_string!("Check my shots"), 22.0, semibold(), mtm);
+    let on_switch = switch(ns_string!("Check my shots"), changed, controller, mtm);
+    let title_row = row(&[&title, &spacer(mtm), &on_switch], mtm);
+
+    let line = |name: &NSString, control: &NSView| {
+        let name = label(name, 13.0, regular(), mtm);
+        row(&[&name, &spacer(mtm), control], mtm)
+    };
+    let hint = |text: &NSString| {
+        let hint = label(text, 12.0, regular(), mtm);
+        hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        hint
+    };
+    let score = label_digits(mtm);
+    let score_row = line(ns_string!("Your last shots"), &score);
+    let score_hint = hint(ns_string!(""));
+    let stopper = switch(ns_string!("Stop when I let go"), changed, controller, mtm);
+    let stopper_row = line(ns_string!("Stop when I let go"), &stopper);
+    let stopper_hint = hint(ns_string!("Let go of a key, and Bhop taps the other one for you."));
+    let clicker = switch(ns_string!("Stop when I shoot"), changed, controller, mtm);
+    let clicker_row = line(ns_string!("Stop when I shoot"), &clicker);
+    let clicker_hint = hint(ns_string!("Click while you run. Bhop stops you first, then shoots."));
+    let meaning = ns_string!("How long the other key takes to stop you in your game");
+    let time = slider(ns_string!("Stop"), meaning, STOP_TIMES, Settings::default().stop_time, changed, controller, mtm);
+    let time_hint = hint(ns_string!("Bhop says good, but you miss? Move this up."));
+    let learn = button(ns_string!("Learn how"), sel!(learnToShoot:), controller, mtm);
+    let learn_row = line(ns_string!("New to counter strafing?"), &learn);
+
+    let views: [(&NSView, f64); 9] = [
+        (&score_row, 4.0),
+        (&score_hint, 18.0),
+        (&stopper_row, 4.0),
+        (&stopper_hint, 14.0),
+        (&clicker_row, 4.0),
+        (&clicker_hint, 16.0),
+        (&time.row, 4.0),
+        (&time_hint, 18.0),
+        (&learn_row, 0.0),
+    ];
+    let controls = column(&views, mtm);
+    for (view, _) in views {
+        fix_width(view, INNER);
+    }
+    let picture = Stop::new(mtm);
+    let tab = ShootTab {
+        picture,
+        switch: on_switch,
+        score,
+        score_hint,
+        stopper,
+        clicker,
+        time,
+    };
+    (tab, title_row, controls)
+}
+
 /// Makes the Visual tab. Returns the parts that change, its title row, and its controls.
 fn visual_tab(
     controller: &Controller,
@@ -1070,20 +1315,12 @@ fn visual_tab(
     let on_switch = switch(ns_string!("Show the keys in the game"), changed, controller, mtm);
     let title_row = row(&[&title, &spacer(mtm), &on_switch], mtm);
 
-    let size = slider(ns_string!("Size"), ns_string!("How big the keys are"), SIZES, changed, controller, mtm);
-    let solid = slider(ns_string!("Solid"), ns_string!("Lower lets you see the game through the keys"), SOLID, changed, controller, mtm);
+    let normal = Look::default();
+    let size = slider(ns_string!("Size"), ns_string!("How big the keys are"), SIZES, normal.size, changed, controller, mtm);
+    let meaning = ns_string!("Lower lets you see the game through the keys");
+    let solid = slider(ns_string!("Solid"), meaning, SOLID, normal.solid, changed, controller, mtm);
 
-    let well = |meaning: &NSString| {
-        let well = NSColorWell::new(mtm);
-        well.setColorWellStyle(NSColorWellStyle::Minimal);
-        // SAFETY: the controller outlives the color button, and the method takes any control.
-        unsafe {
-            well.setTarget(Some(controller));
-            well.setAction(Some(changed));
-        }
-        well.setAccessibilityLabel(Some(meaning));
-        well
-    };
+    let well = |meaning: &NSString| color_well(meaning, changed, controller, mtm);
     let color = well(ns_string!("Color of a pressed key"));
     let line = |name: &NSString, control: &NSView| {
         let name = label(name, 13.0, regular(), mtm);
@@ -1104,10 +1341,24 @@ fn visual_tab(
     let speed = switch(ns_string!("Show your speed"), changed, controller, mtm);
     let speed_row = line(ns_string!("Speed"), &speed);
     let guess_hint = hint(ns_string!("Both are a good guess. A speed of 100 is running."));
+    let shots = switch(ns_string!("Check my shots"), sel!(shotsSwitched:), controller, mtm);
+    let shots_row = line(ns_string!("Shot check"), &shots);
+    let shots_hint = hint(ns_string!("After each click: did you stand still? Same as in the Shoot tab."));
+    let looks = sel!(shotLookChanged:);
+    let show = segments(&["Words", "Ring", "Both"], looks, controller, mtm);
+    show.setAccessibilityLabel(Some(ns_string!("How to show a shot")));
+    let show_row = line(ns_string!("Show it with"), &show);
+    let tips = switch(ns_string!("Say what to do better"), looks, controller, mtm);
+    let tips_row = line(ns_string!("Say what to do better"), &tips);
+    let shot_color = color_well(ns_string!("Color of a good shot"), looks, controller, mtm);
+    let shot_color_row = line(ns_string!("Ring of a good shot"), &shot_color);
+    let meaning = ns_string!("How long it stays on the screen");
+    let stay = slider(ns_string!("Stay"), meaning, SHOT_TIMES, normal.shot_time, looks, controller, mtm);
     let limit = slider(
         ns_string!("Limit"),
         ns_string!("How fast you can turn before it counts as a mistake"),
         LIMITS,
+        normal.limit,
         changed,
         controller,
         mtm,
@@ -1133,7 +1384,17 @@ fn visual_tab(
     let center_row = row(&[&center_name, &spacer(mtm), &across, &down, &both], mtm);
     let drag_hint = hint(ns_string!("Or drag the keys on your screen now."));
 
-    let views: [(&NSView, f64); 13] = [
+    let page = segments(&["Keys", "Shots"], sel!(visualPagePicked:), controller, mtm);
+    page.setSegmentDistribution(NSSegmentDistribution::FillEqually);
+    page.setSelectedSegment(0);
+    page.setAccessibilityLabel(Some(ns_string!("What to change")));
+    let part = |views: &[(&NSView, f64)]| {
+        for (view, _) in views {
+            fix_width(view, INNER);
+        }
+        column(views, mtm)
+    };
+    let keys_page = part(&[
         (&size.row, 8.0),
         (&solid.row, 14.0),
         (&color_row, 14.0),
@@ -1144,18 +1405,30 @@ fn visual_tab(
         (&speed_row, 4.0),
         (&guess_hint, 14.0),
         (&limit.row, 4.0),
-        (&limit_hint, 18.0),
+        (&limit_hint, 0.0),
+    ]);
+    let shots_page = part(&[
+        (&shots_row, 4.0),
+        (&shots_hint, 18.0),
+        (&show_row, 14.0),
+        (&tips_row, 14.0),
+        (&shot_color_row, 14.0),
+        (&stay.row, 0.0),
+    ]);
+    shots_page.setHidden(true);
+    let controls = part(&[
+        (&page, 16.0),
+        (&keys_page, 18.0),
+        (&shots_page, 18.0),
         (&center_row, 4.0),
         (&drag_hint, 0.0),
-    ];
-    let controls = column(&views, mtm);
-    for (view, _) in views {
-        fix_width(view, INNER);
-    }
+    ]);
     let picture = Keycaps::new(Kind::Sample, mtm);
     let tab = VisualTab {
         picture,
         switch: on_switch,
+        page,
+        pages: [keys_page, shots_page],
         size,
         solid,
         color,
@@ -1163,6 +1436,11 @@ fn visual_tab(
         mouse,
         direction,
         speed,
+        shots,
+        show,
+        tips,
+        shot_color,
+        stay,
         limit,
         mistakes,
         mistake_color,
@@ -1181,7 +1459,7 @@ fn learn_tab(
     on_switch.setToolTip(Some(ns_string!("Turns the two keys below on or off")));
     let title_row = row(&[&title, &spacer(mtm), &on_switch], mtm);
 
-    let level = segments(&["Simple", "Advanced"], changed, controller, mtm);
+    let level = segments(&["Simple", "Advanced", "Shooting"], changed, controller, mtm);
     level.setSegmentDistribution(NSSegmentDistribution::FillEqually);
     level.setAccessibilityLabel(Some(ns_string!("Level")));
 
@@ -1226,6 +1504,7 @@ fn learn_tab(
         ns_string!("Speed"),
         ns_string!("How fast it is shown. 100% is as fast as a real run"),
         SPEEDS,
+        Lesson::default().speed,
         changed,
         controller,
         mtm,
@@ -1241,7 +1520,7 @@ fn learn_tab(
     let keys = [key(0), key(1)];
     let show_row = row(&[&word(ns_string!("Start or stop, in the game")), &spacer(mtm), &keys[0]], mtm);
     let next_row = row(&[&word(ns_string!("Next one, in the game")), &spacer(mtm), &keys[1]], mtm);
-    let hint = label(ns_string!("First you watch, then it is your turn. After a mistake you start over."), 12.0, regular(), mtm);
+    let hint = label(ns_string!(""), 12.0, regular(), mtm);
     hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
 
     let views: [(&NSView, f64); 11] = [
@@ -1263,8 +1542,78 @@ fn learn_tab(
     }
     let picture = Keycaps::new(Kind::Lesson, mtm);
     let tab =
-        LearnTab { picture, switch: on_switch, level, heading, text, ways, from, to, hop, hop_hint, speed, keys };
+        LearnTab {
+        picture,
+        switch: on_switch,
+        title,
+        level,
+        heading,
+        text,
+        ways,
+        from,
+        to,
+        hop,
+        hop_hint,
+        hint,
+        speed,
+        keys,
+    };
     (tab, title_row, controls)
+}
+
+/// Makes the Config tab. Returns the menu with the configs, the button to delete one, and all
+/// of its controls.
+fn config_tab(
+    controller: &Controller,
+    mtm: MainThreadMarker,
+) -> (Retained<NSPopUpButton>, Retained<NSButton>, Retained<NSStackView>) {
+    let config = NSPopUpButton::new(mtm);
+    // SAFETY: the controller outlives the menu button, and the method takes one.
+    unsafe {
+        config.setTarget(Some(controller));
+        config.setAction(Some(sel!(configPicked:)));
+    }
+    config.setAccessibilityLabel(Some(ns_string!("Config")));
+
+    let line = |name: &NSString, control: &NSView| {
+        let name = label(name, 13.0, regular(), mtm);
+        row(&[&name, &spacer(mtm), control], mtm)
+    };
+    let hint = |text: &NSString| {
+        let hint = label(text, 12.0, regular(), mtm);
+        hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        hint
+    };
+    let what = hint(ns_string!("It holds what you set in all the other tabs."));
+    let new = button(ns_string!("New"), sel!(newConfig:), controller, mtm);
+    let rename = button(ns_string!("Rename"), sel!(renameConfig:), controller, mtm);
+    let delete = button(ns_string!("Delete"), sel!(deleteConfig:), controller, mtm);
+    let buttons = row(&[&new, &rename, &delete, &spacer(mtm)], mtm);
+    let new_hint = hint(ns_string!("A new one starts as a copy. Pick another one to switch."));
+    let export = button(ns_string!("Export"), sel!(exportConfig:), controller, mtm);
+    let export_row = line(ns_string!("Save it as a file"), &export);
+    let export_hint = hint(ns_string!("To keep it safe, or to give it to a friend."));
+    let import = button(ns_string!("Import"), sel!(importConfig:), controller, mtm);
+    let import_row = line(ns_string!("Load one from a file"), &import);
+    let import_hint = hint(ns_string!("It is added to your list. Yours stay as they are."));
+    let friend_hint = hint(ns_string!("From a friend? Then click Measure in the Strafe tab too."));
+
+    let views: [(&NSView, f64); 9] = [
+        (&what, 18.0),
+        (&config, 10.0),
+        (&buttons, 6.0),
+        (&new_hint, 22.0),
+        (&export_row, 4.0),
+        (&export_hint, 16.0),
+        (&import_row, 4.0),
+        (&import_hint, 2.0),
+        (&friend_hint, 0.0),
+    ];
+    let controls = column(&views, mtm);
+    for (view, _) in views {
+        fix_width(view, INNER);
+    }
+    (config, delete, controls)
 }
 
 /// What Advanced says about a move.
@@ -1272,6 +1621,22 @@ const NEW_WAY: &str = "Do two strafes, let go of the keys and flick the mouse. N
                        and the keys are different. You keep all your speed.";
 const SAME_WAY: &str = "Same way twice: this is a normal strafe. Pick two different ways to learn how to \
                         change direction.";
+
+fn percent(amount: u32) -> String {
+    format!("{amount}%")
+}
+
+fn ms(amount: u32) -> String {
+    format!("{amount} ms")
+}
+
+const BHOP_HINT: &str = "First you watch, then it is your turn. After a mistake you start over.";
+const SHOOT_HINT: &str = "The bar is your speed. Click when it is left of the line.";
+
+/// What the overlay shows on top of the keys right now.
+fn extra(state: &hop::State) -> Extra {
+    Extra { replay: state.is_showing(), shots: state.configs.settings().shots_on }
+}
 
 /// A color as 0xRRGGBB. `None` if it can't be one, like a pattern.
 fn number_of(color: &NSColor) -> Option<u32> {

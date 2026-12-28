@@ -31,12 +31,19 @@ pub struct Page {
 }
 
 pub const NONE: Keys = [false; 4];
-const RUN: Step = Step { keys: WAYS[0].1, any_keys: false, space: false, turn: Turn::Left, degrees: 0.0 };
+const RUN: Step =
+    Step { keys: WAYS[0].1, any_keys: false, space: false, turn: Turn::Left, degrees: 0.0, stop: false, click: false };
 const RUN_AND_JUMP: Step = Step { space: true, ..RUN };
 const JUMP: Step = Step { keys: NONE, ..RUN_AND_JUMP };
 const HOP: Step = Step { any_keys: true, ..JUMP };
 const LEFT: Step = Step { keys: WAYS[1].1, degrees: STRAFE, ..RUN };
 const RIGHT: Step = Step { keys: WAYS[3].1, turn: Turn::Right, ..LEFT };
+const RUN_LEFT: Step = Step { keys: WAYS[1].1, ..RUN };
+const RUN_RIGHT: Step = Step { keys: WAYS[3].1, ..RUN };
+const LET_GO: Step = Step { keys: NONE, stop: true, ..RUN };
+const TAP_LEFT: Step = Step { stop: true, ..RUN_LEFT };
+const TAP_RIGHT: Step = Step { stop: true, ..RUN_RIGHT };
+const CLICK: Step = Step { keys: NONE, any_keys: true, click: true, ..RUN };
 
 pub const PAGES: [Page; 6] = [
     Page {
@@ -77,17 +84,58 @@ pub const PAGES: [Page; 6] = [
     },
 ];
 
+/// The tutorial about shooting.
+pub const SHOOTING: [Page; 4] = [
+    Page {
+        title: "Stop before you shoot",
+        text: "Run and shoot, and your bullets fly everywhere. Stand still, and they go where you \
+               aim. So run, let go, wait until you stand, then click.",
+        steps: &[RUN_RIGHT, LET_GO, CLICK],
+    },
+    Page {
+        title: "Stop with the other key",
+        text: "Letting go is slow, because you slide. Let go of D and tap A for a moment. Now you \
+               stop more than twice as fast. This is called a counter strafe.",
+        steps: &[RUN_RIGHT, TAP_LEFT, CLICK],
+    },
+    Page {
+        title: "Now the other side",
+        text: "Run with A, let go, tap D, click. Tap it, don't hold it. Hold it too long, and you \
+               run the other way.",
+        steps: &[RUN_LEFT, TAP_RIGHT, CLICK],
+    },
+    Page {
+        title: "Both ways",
+        text: "Run out, stop, shoot, then run back and do it again. This is how good players peek \
+               around a corner. Make it clean first. Fast comes by itself.",
+        steps: &[RUN_RIGHT, TAP_LEFT, CLICK, RUN_LEFT, TAP_RIGHT, CLICK],
+    },
+];
+
+/// The three parts of the Learn tab, in the order they are there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Level {
+    /// The tutorial in `PAGES`.
+    Simple,
+    /// Moves that change direction.
+    Advanced,
+    /// The tutorial in `SHOOTING`.
+    Shooting,
+}
+
+pub const LEVELS: [Level; 3] = [Level::Simple, Level::Advanced, Level::Shooting];
+
 /// What the user wants to learn. The ways are places in `WAYS`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lesson {
     /// The two keys work in the game.
     pub on: bool,
-    /// Moves that change direction, instead of the tutorial.
-    pub advanced: bool,
+    pub level: Level,
     /// The user hops by hand while a lesson is on the screen, and we leave Space alone.
     pub by_hand: bool,
-    /// The place in `PAGES`.
+    /// The place in `PAGES`, and in `SHOOTING`.
     pub page: usize,
+    pub shot: usize,
     pub from: usize,
     pub to: usize,
     pub speed: u32,
@@ -100,9 +148,10 @@ impl Default for Lesson {
         // [ and ], because games and chats hardly ever use them.
         Self {
             on: true,
-            advanced: false,
+            level: Level::Simple,
             by_hand: false,
             page: 0,
+            shot: 0,
             from: 0,
             to: 1,
             speed: 25,
@@ -122,6 +171,10 @@ pub struct Step {
     pub turn: Turn,
     /// Can be 0, when the mouse does nothing.
     pub degrees: f64,
+    /// Stop running, with these keys or without any.
+    pub stop: bool,
+    /// Click with the left mouse button.
+    pub click: bool,
 }
 
 impl Step {
@@ -132,15 +185,28 @@ impl Step {
 
     /// Running on the ground, before the first hop.
     pub fn is_run(&self) -> bool {
+        self.is_on_the_ground() && !self.stop && !self.click
+    }
+
+    /// Nothing to do with hopping.
+    pub fn is_on_the_ground(&self) -> bool {
         self.degrees == 0.0 && !self.space
+    }
+
+    /// The keys of this step, like "W + A".
+    pub fn keys(&self) -> String {
+        let names = ["W", "A", "S", "D"].into_iter().zip(self.keys).filter(|key| key.1).map(|key| key.0);
+        names.collect::<Vec<_>>().join(" + ")
     }
 
     /// What to do, in a few words.
     pub fn say(&self, by_hand: bool) -> String {
         let side = if self.turn == Turn::Left { "left" } else { "right" };
-        let names = ["W", "A", "S", "D"].into_iter().zip(self.keys).filter(|key| key.1).map(|key| key.0);
-        let keys = names.collect::<Vec<_>>().join(" + ");
+        let keys = self.keys();
         match self {
+            Self { click: true, .. } => "click now".to_owned(),
+            Self { stop: true, keys: NONE, .. } => "let go and slide".to_owned(),
+            Self { stop: true, .. } => format!("let go, tap {keys}"),
             _ if self.is_flick() => format!("no keys, flick {side}"),
             _ if self.degrees > 0.0 => format!("hold {keys}, mouse {side}"),
             _ if self.is_run() => format!("hold {keys}"),
@@ -155,8 +221,8 @@ impl Step {
 
 impl Lesson {
     pub fn steps(&self) -> Vec<Step> {
-        if !self.advanced {
-            return PAGES[self.page].steps.to_vec();
+        if let Some(page) = self.page() {
+            return page.steps.to_vec();
         }
         let angle = |way: usize| angle_of(WAYS[way].1).unwrap_or(0.0);
         let strafe = |way: usize, turn| Step { keys: keys_for(WAYS[way].1, Some(turn)), turn, ..LEFT };
@@ -171,6 +237,15 @@ impl Lesson {
         vec![strafe(self.from, turn), strafe(self.from, back), flick, strafe(self.to, turn), strafe(self.to, back)]
     }
 
+    /// The page to show. `None` for Advanced, which has none.
+    pub fn page(&self) -> Option<&'static Page> {
+        match self.level {
+            Level::Simple => PAGES.get(self.page),
+            Level::Advanced => None,
+            Level::Shooting => SHOOTING.get(self.shot),
+        }
+    }
+
     /// Goes on to the next page or way to end up. Starts over after the last one.
     pub fn next(&mut self) {
         self.go(1);
@@ -178,17 +253,23 @@ impl Lesson {
 
     pub fn back(&mut self) {
         // All the way around, less one
-        self.go(if self.advanced { WAYS.len() - 1 } else { PAGES.len() - 1 });
+        self.go(match self.level {
+            Level::Simple => PAGES.len(),
+            Level::Advanced => WAYS.len(),
+            Level::Shooting => SHOOTING.len(),
+        } - 1);
     }
 
     fn go(&mut self, by: usize) {
-        if !self.advanced {
-            self.page = (self.page + by) % PAGES.len();
-            return;
-        }
-        self.to = (self.to + by) % WAYS.len();
-        if self.to == self.from {
-            self.to = (self.to + by) % WAYS.len();
+        match self.level {
+            Level::Simple => self.page = (self.page + by) % PAGES.len(),
+            Level::Shooting => self.shot = (self.shot + by) % SHOOTING.len(),
+            Level::Advanced => {
+                self.to = (self.to + by) % WAYS.len();
+                if self.to == self.from {
+                    self.to = (self.to + by) % WAYS.len();
+                }
+            }
         }
     }
 }
@@ -216,7 +297,7 @@ mod tests {
     const D: Keys = WAYS[3].1;
 
     fn lesson(from: usize, to: usize) -> Lesson {
-        Lesson { advanced: true, from, to, ..Lesson::default() }
+        Lesson { level: Level::Advanced, from, to, ..Lesson::default() }
     }
 
     #[test]
@@ -257,13 +338,17 @@ mod tests {
         assert_eq!(lesson.page, PAGES.len() - 1);
         lesson.next();
         assert_eq!((lesson.page, lesson.to), (0, 1));
+        lesson.level = Level::Shooting;
+        lesson.back();
+        assert_eq!((lesson.page, lesson.shot, lesson.steps().len()), (0, SHOOTING.len() - 1, 6));
     }
 
     #[test]
     fn every_page_has_something_to_show() {
-        for page in 0..PAGES.len() {
-            let steps = Lesson { page, ..Lesson::default() }.steps();
-            assert!((1..=5).contains(&steps.len()), "more do not fit next to each other");
+        let shooting = (0..SHOOTING.len()).map(|shot| Lesson { level: Level::Shooting, shot, ..Lesson::default() });
+        for lesson in (0..PAGES.len()).map(|page| Lesson { page, ..Lesson::default() }).chain(shooting) {
+            let steps = lesson.steps();
+            assert!((1..=6).contains(&steps.len()), "more do not fit next to each other");
             assert!(mouse_path(&steps).iter().all(|at| (0.0..=1.0).contains(at)));
         }
     }

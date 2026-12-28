@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::thread;
+use std::thread::{self, LocalKey};
 use std::time::{Duration, Instant};
 
 use core_foundation::base::TCFType;
@@ -38,6 +38,19 @@ fn send_key(source: &CGEventSource, key: u16, down: bool) {
             // Left in, a strafe's D becomes fn+D, which opens Dictation, and A opens the Dock.
             let fn_marks = CGEventFlags::CGEventFlagSecondaryFn | CGEventFlags::CGEventFlagNumericPad;
             event.set_flags(event.get_flags() - fn_marks);
+            event.post(CGEventTapLocation::Session);
+        }
+    });
+}
+
+/// Presses or lets go of the left mouse button, where the pointer is now.
+fn send_button(source: &CGEventSource, down: bool) {
+    let kind = if down { CGEventType::LeftMouseDown } else { CGEventType::LeftMouseUp };
+    autoreleasepool(|_| {
+        let Ok(place) = CGEvent::new(source.clone()).map(|event| event.location()) else { return };
+        if let Ok(event) = CGEvent::new_mouse_event(source.clone(), kind, place, CGMouseButton::Left) {
+            event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, OURS);
+            event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
             event.post(CGEventTapLocation::Session);
         }
     });
@@ -100,9 +113,57 @@ fn key_source() -> Option<CGEventSource> {
 
 thread_local! {
     static STRAFE_SOURCE: Option<CGEventSource> = key_source();
-    /// Watches the mouse. Only ever filled in, and switched on and off, on the watching thread.
-    static MOUSE: RefCell<Option<CFMachPort>> = const { RefCell::new(None) };
-    static MOUSE_ON: Cell<bool> = const { Cell::new(true) };
+    /// Watch the mouse, and the left button. Only ever filled in, and switched on and off, on
+    /// the watching thread.
+    static MOUSE: Watcher = const { Watcher::new() };
+    static LEFT_BUTTON: Watcher = const { Watcher::new() };
+}
+
+/// An event tap that is only on while somebody needs it, so it costs nothing the rest of the
+/// time.
+struct Watcher {
+    tap: RefCell<Option<CFMachPort>>,
+    on: Cell<bool>,
+}
+
+impl Watcher {
+    const fn new() -> Self {
+        Self { tap: RefCell::new(None), on: Cell::new(false) }
+    }
+
+    /// Takes a new tap, and switches it off.
+    fn set(&self, tap: Option<CFMachPort>) {
+        self.tap.replace(tap);
+        self.on.set(true); // new ones start switched on
+        self.switch(false);
+    }
+
+    fn switch(&self, on: bool) {
+        if self.on.replace(on) == on {
+            return;
+        }
+        if let Some(tap) = &*self.tap.borrow() {
+            // SAFETY: a valid event tap that lives as long as this thread uses it.
+            unsafe { CGEventTapEnable(tap.as_concrete_TypeRef(), on) };
+        }
+    }
+}
+
+/// True if this is only news about the tap itself. If macOS switched it off because we were
+/// slow, it goes on again if `wanted`.
+fn is_about_the_tap(kind: CGEventType, watcher: &'static LocalKey<Watcher>, wanted: impl Fn() -> bool) -> bool {
+    match kind {
+        // We did that ourselves. Switching it off again here would call us again, forever.
+        CGEventType::TapDisabledByUserInput => true,
+        CGEventType::TapDisabledByTimeout => {
+            watcher.with(|watcher| {
+                watcher.on.set(false);
+                watcher.switch(wanted());
+            });
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Changes the state, and updates the overlay if the game now sees something else.
@@ -121,13 +182,18 @@ fn show_changes<T>(change: impl FnOnce(&mut State) -> T) -> T {
     result
 }
 
-/// Changes the state, then presses the strafe keys and moves the screen to match it. Sends
+/// Changes the state, then clicks, presses the strafe keys and moves the screen to match it. Sends
 /// it all before letting anyone else change the state, so it goes out in the right order.
 pub fn update<T>(change: impl FnOnce(&mut State) -> T) -> T {
     show_changes(|state| {
         let result = change(state);
         let dx = state.steer(Instant::now(), roll);
         STRAFE_SOURCE.with(|source| {
+            for down in state.take_buttons() {
+                if let Some(source) = source {
+                    send_button(source, down);
+                }
+            }
             for (key, down) in state.strafe.changes() {
                 if let Some(source) = source {
                     send_key(source, key, down);
@@ -183,9 +249,7 @@ fn on_event(kind: CGEventType, event: &CGEvent) -> CallbackResult {
         CFRunLoop::get_current().stop(); // so `watch` turns us back on
         return CallbackResult::Keep;
     }
-    if field(EventField::EVENT_SOURCE_USER_DATA) == OURS {
-        return CallbackResult::Keep;
-    }
+    let ours = field(EventField::EVENT_SOURCE_USER_DATA) == OURS;
     let number = match kind {
         CGEventType::KeyDown | CGEventType::KeyUp => EventField::KEYBOARD_EVENT_KEYCODE,
         _ => EventField::MOUSE_EVENT_BUTTON_NUMBER,
@@ -193,6 +257,11 @@ fn on_event(kind: CGEventType, event: &CGEvent) -> CallbackResult {
     let Ok(number) = u16::try_from(field(number)) else { return CallbackResult::Keep };
     let is_key = matches!(kind, CGEventType::KeyDown | CGEventType::KeyUp);
     let input = if is_key { Input::Key(number) } else { Input::Mouse(number) };
+    if ours {
+        // Ours can get here after a newer one from the user. Then it would leave the key stuck.
+        let late = is_key && hop::state().is_too_late(input, matches!(kind, CGEventType::KeyDown));
+        return if late { CallbackResult::Drop } else { CallbackResult::Keep };
+    }
 
     if matches!(kind, CGEventType::OtherMouseDragged) {
         // The game never saw this button go down, so a "drag" would confuse it and the
@@ -214,14 +283,15 @@ fn on_event(kind: CGEventType, event: &CGEvent) -> CallbackResult {
         };
         (reply, state.hopping() != before)
     });
-    watch_mouse(hop::state().wants_mouse());
+    let (mouse, clicks) = {
+        let state = hop::state();
+        (state.wants_mouse(), state.wants_clicks())
+    };
+    MOUSE.with(|watcher| watcher.switch(mouse));
+    LEFT_BUTTON.with(|watcher| watcher.switch(clicks));
     if reply == Reply::Picked {
-        let (configs, lesson) = {
-            let state = hop::state();
-            (state.configs.clone(), state.lesson.clone())
-        };
+        let configs = hop::state().configs.clone();
         settings::save(&configs);
-        settings::save_lesson(&lesson);
     }
     if changed || reply == Reply::Picked {
         window::refresh_soon();
@@ -229,28 +299,8 @@ fn on_event(kind: CGEventType, event: &CGEvent) -> CallbackResult {
     if reply == Reply::Pass { CallbackResult::Keep } else { CallbackResult::Drop }
 }
 
-/// Listens to the mouse only during a strafe, so it costs nothing the rest of the time.
-fn watch_mouse(on: bool) {
-    if MOUSE_ON.replace(on) == on {
-        return;
-    }
-    MOUSE.with_borrow(|mouse| {
-        if let Some(mouse) = mouse {
-            // SAFETY: a valid event tap that lives as long as this thread uses it.
-            unsafe { CGEventTapEnable(mouse.as_concrete_TypeRef(), on) };
-        }
-    });
-}
-
 fn on_mouse_move(kind: CGEventType, event: &CGEvent) {
-    if matches!(kind, CGEventType::TapDisabledByUserInput) {
-        // This is only macOS telling us that `watch_mouse` switched it off. Switching it off
-        // again here would call us again, forever.
-        return;
-    }
-    if matches!(kind, CGEventType::TapDisabledByTimeout) {
-        MOUSE_ON.set(false);
-        watch_mouse(hop::state().wants_mouse());
+    if is_about_the_tap(kind, &MOUSE, || hop::state().wants_mouse()) {
         return;
     }
     if event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) == OURS {
@@ -259,8 +309,32 @@ fn on_mouse_move(kind: CGEventType, event: &CGEvent) {
     let dx = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_X);
     update(|state| state.mouse_moved(dx, Instant::now()));
     if !hop::state().wants_mouse() {
-        watch_mouse(false); // the strafe is over
+        MOUSE.with(|watcher| watcher.switch(false)); // the strafe is over
     }
+}
+
+/// Holds a click back until the user stands. Only while they move and want that.
+fn on_left_button(kind: CGEventType, event: &CGEvent) -> CallbackResult {
+    if is_about_the_tap(kind, &LEFT_BUTTON, || hop::state().wants_clicks())
+        || event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) == OURS
+    {
+        return CallbackResult::Keep;
+    }
+    let hide = match kind {
+        CGEventType::LeftMouseDown => update(|state| state.hold_click(Instant::now())),
+        CGEventType::LeftMouseUp => update(|state| state.let_go_click(Instant::now())),
+        _ => {
+            // The game does not know about the button yet, so a "drag" would confuse it.
+            if hop::state().holds_click() {
+                event.set_type(CGEventType::MouseMoved);
+            }
+            return CallbackResult::Keep;
+        }
+    };
+    if !hop::state().wants_clicks() {
+        LEFT_BUTTON.with(|watcher| watcher.switch(false));
+    }
+    if hide { CallbackResult::Drop } else { CallbackResult::Keep }
 }
 
 /// Only for the overlay. These are rare, so watching them all the time costs nothing.
@@ -344,9 +418,19 @@ fn watch() {
     let Ok(clicks_source) = clicks.mach_port().create_runloop_source(0) else { return };
     // SAFETY: a constant string that is always valid.
     CFRunLoop::get_current().add_source(&clicks_source, unsafe { kCFRunLoopCommonModes });
-    MOUSE.set(Some(mouse.mach_port().clone()));
-    MOUSE_ON.set(true); // new ones start switched on
-    watch_mouse(false);
+    let left = CGEventTap::new(
+        CGEventTapLocation::Session,
+        CGEventTapPlacement::HeadInsertEventTap,
+        CGEventTapOptions::Default,
+        vec![CGEventType::LeftMouseDown, CGEventType::LeftMouseUp, CGEventType::LeftMouseDragged],
+        |_, kind, event| autoreleasepool(|_| on_left_button(kind, event)),
+    );
+    let Ok(left) = left else { return };
+    let Ok(left_source) = left.mach_port().create_runloop_source(0) else { return };
+    // SAFETY: a constant string that is always valid.
+    CFRunLoop::get_current().add_source(&left_source, unsafe { kCFRunLoopCommonModes });
+    MOUSE.with(|watcher| watcher.set(Some(mouse.mach_port().clone())));
+    LEFT_BUTTON.with(|watcher| watcher.set(Some(left.mach_port().clone())));
 
     set_ready(true);
     while has_permission(false) {
@@ -359,7 +443,8 @@ fn watch() {
         CFRunLoop::run_current(); // returns only when macOS switches the tap off
     }
     update(|state| state.stop());
-    MOUSE.set(None);
+    MOUSE.with(|watcher| watcher.set(None));
+    LEFT_BUTTON.with(|watcher| watcher.set(None));
     set_ready(false);
 }
 

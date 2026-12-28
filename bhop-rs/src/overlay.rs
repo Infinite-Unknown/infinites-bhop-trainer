@@ -21,6 +21,7 @@ use crate::hop;
 use crate::learn::{Step, mouse_path};
 use crate::look::{Lit, Look};
 use crate::pictures::{draw_panel, fix_height};
+use crate::shoot::{STEADY, Shot};
 use crate::strafe::Turn;
 use crate::window;
 
@@ -35,6 +36,7 @@ const SAMPLE: Lit = Lit {
     too_fast: true,
     course: Some(-38),
     speed: Some(142),
+    shot: Some(Shot::Good(Some(96))),
     play: None,
 };
 
@@ -100,19 +102,19 @@ pub fn create(delegate: &ProtocolObject<dyn NSWindowDelegate>, mtm: MainThreadMa
 }
 
 /// Shows or hides the overlay. With `preview` the user can drag it; in the game all clicks
-/// go through it. `replay` adds the steps on top, and the keys stay where they are.
-pub fn update(look: &Look, replay: bool, in_game: bool, preview: bool, mtm: MainThreadMarker) {
+/// go through it. A replay adds the steps on top, and the keys stay where they are.
+pub fn update(look: &Look, extra: Extra, in_game: bool, preview: bool, mtm: MainThreadMarker) {
     OVERLAY.with(|overlay| {
         let Some(Overlay { panel, keys, placing }) = overlay.get() else { return };
-        if !((look.on || replay) && in_game || look.on && preview) {
+        if !((look.on || extra.replay) && in_game || look.on && preview) {
             panel.orderOut(None);
             return;
         }
         panel.setIgnoresMouseEvents(!preview);
         panel.setAlphaValue(f64::from(look.solid) / 100.0);
-        let size = Shown::of(look, replay).size();
+        let size = Shown::of(look, extra).size();
         let (x, y) = middle(look, mtm);
-        let (left, top) = to_corner(look, replay);
+        let (left, top) = to_corner(look, extra);
         let corner = NSPoint::new((x - left).round(), (y + top - size.height).round());
         let old = panel.frame();
         // Saved places are whole numbers, so do not fight over the last bit.
@@ -131,18 +133,18 @@ pub fn update(look: &Look, replay: bool, in_game: bool, preview: bool, mtm: Main
 
 /// How far it is from the saved place (the middle of the overlay as it normally is) to its
 /// left and top edges.
-fn to_corner(look: &Look, replay: bool) -> (f64, f64) {
-    let normal = Shown::of(look, false).size();
-    let lesson = if replay { f64::from(look.size) * (WORDS + STEPS + 2.0 * GAP) } else { 0.0 };
-    (normal.width / 2.0, normal.height / 2.0 + lesson)
+fn to_corner(look: &Look, extra: Extra) -> (f64, f64) {
+    let normal = Shown::of(look, Extra::default()).size();
+    let above = f64::from(look.size) * Shown::of(look, extra).above_keys();
+    (normal.width / 2.0, normal.height / 2.0 + above)
 }
 
 /// Where the user dragged the overlay to. `None` if it was not the user who moved it.
-pub fn dragged_to(look: &Look, replay: bool) -> Option<(i32, i32)> {
+pub fn dragged_to(look: &Look, extra: Extra) -> Option<(i32, i32)> {
     OVERLAY.with(|overlay| {
         let Overlay { panel, placing, .. } = overlay.get()?;
         let NSRect { origin, size } = panel.frame();
-        let (left, top) = to_corner(look, replay);
+        let (left, top) = to_corner(look, extra);
         let middle = ((origin.x + left) as i32, (origin.y + size.height - top) as i32);
         (panel.isVisible() && !placing.get()).then_some(middle)
     })
@@ -190,9 +192,19 @@ const EDGE: f64 = 0.13;
 const RING: f64 = 0.075;
 const SPACE_IN_RING: f64 = 0.03;
 
+/// What comes on top of the keys.
+#[derive(Clone, Copy, Default)]
+pub struct Extra {
+    /// A lesson, with its words and steps.
+    pub replay: bool,
+    /// Words about each shot.
+    pub shots: bool,
+}
+
 /// The parts to show. A replay needs everything, so it shows more than the user picked.
 struct Shown {
     key: f64,
+    words: bool,
     steps: bool,
     space: bool,
     mouse: bool,
@@ -201,9 +213,10 @@ struct Shown {
 }
 
 impl Shown {
-    fn of(look: &Look, replay: bool) -> Self {
+    fn of(look: &Look, Extra { replay, shots }: Extra) -> Self {
         Self {
             key: look.size.into(),
+            words: replay || (shots && look.says_shots()),
             steps: replay,
             space: look.space || replay,
             mouse: look.mouse || replay,
@@ -217,6 +230,12 @@ impl Shown {
         if self.dial || self.speed { DIAL + 3.0 * GAP } else { 0.0 }
     }
 
+    /// The words and the steps, with the gaps below them.
+    fn above_keys(&self) -> f64 {
+        let row = |on: bool, height: f64| if on { height + GAP } else { 0.0 };
+        row(self.words, WORDS) + row(self.steps, STEPS)
+    }
+
     /// The row below the keys, with the gap above it.
     fn bottom_row(&self) -> f64 {
         if self.space || self.mouse || (self.dial && self.speed) { GAP + BAR } else { 0.0 }
@@ -225,8 +244,7 @@ impl Shown {
     fn size(&self) -> NSSize {
         let width = self.before_keys() + 3.0 + 2.0 * GAP + if self.mouse { 3.0 * GAP + MOUSE } else { 0.0 };
         let bar = self.bottom_row();
-        let lesson = if self.steps { WORDS + STEPS + 2.0 * GAP } else { 0.0 };
-        let height = lesson + 2.0 + GAP + bar;
+        let height = self.above_keys() + 2.0 + GAP + bar;
         NSSize::new((self.key * (width + 2.0 * EDGE)).ceil(), (self.key * (height + 2.0 * EDGE)).ceil())
     }
 }
@@ -268,11 +286,13 @@ pub struct Inside {
     /// What it shows. Drawing uses this and not the newest state: macOS only asks us for the
     /// parts that `catch_up` found, so a key that changed after that would never be drawn.
     scene: RefCell<Option<Scene>>,
+    /// The sample shows a checked shot too.
+    shots: Cell<bool>,
 }
 
 impl Keycaps {
     pub fn new(kind: Kind, mtm: MainThreadMarker) -> Retained<Self> {
-        let keys = Self::alloc(mtm).set_ivars(Inside { kind, scene: RefCell::default() });
+        let keys = Self::alloc(mtm).set_ivars(Inside { kind, scene: RefCell::default(), shots: Cell::default() });
         // SAFETY: NSView's plain init is always fine to call.
         let keys: Retained<Self> = unsafe { msg_send![super(keys), init] };
         match kind {
@@ -289,22 +309,28 @@ impl Keycaps {
         let lit = match self.ivars().kind {
             Kind::Lesson => {
                 let lit = state.lit(Instant::now());
-                let waiting = Moment { mouse: (mouse_path(&steps)[0] * 1000.0) as u32, ..Moment::default() };
+                let speed = steps.iter().any(|step| step.click).then_some(0);
+                let mouse = (mouse_path(&steps)[0] * 1000.0) as u32;
+                let waiting = Moment { mouse, speed, ..Moment::default() };
                 Lit { play: lit.play.or(Some(waiting)), ..lit }
             }
             Kind::Overlay if state.in_game => state.lit(Instant::now()),
             Kind::Overlay | Kind::Sample => SAMPLE,
         };
-        let mut look = state.look.clone();
+        let mut look = state.configs.settings().look.clone();
         if self.ivars().kind == Kind::Lesson {
             (look.direction, look.speed) = (false, false); // there is no game to move in
         }
-        Scene { paint: Paint::new(&look), look, lit, steps }
+        let shots = match self.ivars().kind {
+            Kind::Overlay => state.configs.settings().shots_on,
+            Kind::Sample | Kind::Lesson => self.ivars().shots.get(),
+        };
+        Scene { paint: Paint::new(&look), look, lit, steps, shots }
     }
 
     fn places(&self, scene: &Scene) -> Places {
         let area = self.bounds().inset(if self.ivars().kind == Kind::Overlay { 0.0 } else { 8.0 });
-        Places::new(area, &scene.look, scene.lit.play.is_some())
+        Places::new(area, &scene.look, Extra { replay: scene.lit.play.is_some(), shots: scene.shots })
     }
 
     /// Draws again what changed since the last time.
@@ -316,6 +342,11 @@ impl Keycaps {
         for part in parts {
             self.setNeedsDisplayInRect(part);
         }
+    }
+
+    /// For the sample. Needs a `refresh` after it.
+    pub fn show_shots(&self, on: bool) {
+        self.ivars().shots.set(on);
     }
 
     /// Draws all of it again.
@@ -332,13 +363,24 @@ struct Paint {
     bright: bool,
     /// `None` if the user does not want to see mistakes.
     mistake: Option<Retained<NSColor>>,
+    /// The rings for a good and a bad shot. `None` if the user does not want them.
+    shots: Option<[Retained<NSColor>; 2]>,
 }
 
 impl Paint {
     fn new(look: &Look) -> Self {
         let part = |shift: u32| f64::from(look.color >> shift & 0xFF) / 255.0;
         let bright = 0.299 * part(16) + 0.587 * part(8) + 0.114 * part(0) > 0.6;
-        Self { color: rgb(look.color), bright, mistake: look.mistakes.then(|| rgb(look.mistake_color)) }
+        Self {
+            color: rgb(look.color),
+            bright,
+            mistake: look.mistakes.then(|| rgb(look.mistake_color)),
+            shots: look.shot_ring.then(|| [rgb(look.shot_color), rgb(look.mistake_color)]),
+        }
+    }
+
+    fn shot_ring(&self, shot: Shot) -> Option<&NSColor> {
+        self.shots.as_ref().map(|[good, bad]| &**if shot.is_good() { good } else { bad })
     }
 
     /// The ring for something the user should do, or does wrong.
@@ -395,8 +437,8 @@ struct Places {
 
 impl Places {
     /// In the middle of `area`, as big as it fits.
-    fn new(area: NSRect, look: &Look, replay: bool) -> Self {
-        let shown = Shown::of(look, replay);
+    fn new(area: NSRect, look: &Look, extra: Extra) -> Self {
+        let shown = Shown::of(look, extra);
         let whole = shown.size();
         let scale = (area.size.width / whole.width).min(area.size.height / whole.height);
         let key = shown.key * scale;
@@ -407,9 +449,7 @@ impl Places {
         let width = whole.width * scale - 2.0 * edge;
         let words = rect(left, top - key * WORDS, width, key * WORDS);
         let steps = rect(left, top - key * (WORDS + GAP + STEPS), width, key * STEPS);
-        if replay {
-            top -= key * (WORDS + STEPS + 2.0 * GAP);
-        }
+        top -= key * shown.above_keys();
         let bottom = top - 2.0 * step - key * BAR;
         // Below each other if there are two, or else in the middle.
         let center = top - key * (2.0 + GAP + shown.bottom_row()) / 2.0;
@@ -423,8 +463,8 @@ impl Places {
         let right = left + 3.0 * step + key * 2.0 * GAP;
         Self {
             key,
-            words: replay.then_some(words),
-            steps: replay.then_some(steps),
+            words: shown.words.then_some(words),
+            steps: shown.steps.then_some(steps),
             keys: [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)]
                 .map(|(column, row)| rect(left + column * step, top - row * step - key, key, key)),
             space: shown.space.then(|| rect(left, bottom, key + 2.0 * step, key * BAR)),
@@ -446,8 +486,11 @@ fn changed(places: &Places, old: &Lit, new: &Lit) -> Vec<NSRect> {
     let step = |lit: &Lit| lit.play.map(|play| play.step);
     let key = |lit: &Lit, at: usize| (lit.keys[at], step(lit), lit.play.map(|play| play.wrong[at]));
     let space = |lit: &Lit| (lit.space, lit.play.map(|play| play.space));
-    let mouse = |lit: &Lit| (lit.clicks, lit.turn, lit.swung, lit.play.map(|play| (play.mouse, play.step, play.wrong_turn)));
-    let bar = |lit: &Lit| (mouse(lit), lit.room, lit.too_fast);
+    let mouse = |lit: &Lit| {
+        let play = lit.play.map(|play| (play.mouse, play.step, play.wrong_turn, play.click, play.is_bad_shot()));
+        (lit.clicks, lit.turn, lit.swung, lit.shot, play)
+    };
+    let bar = |lit: &Lit| (mouse(lit), lit.room, lit.too_fast, lit.play.map(|play| play.speed));
     let steps = |lit: &Lit| lit.play.map(|play| (play.step, play.over, play.is_wrong()));
     let mut parts: Vec<_> = (0..4).filter(|&at| key(old, at) != key(new, at)).map(|at| places.keys[at]).collect();
     if space(old) != space(new) {
@@ -468,7 +511,12 @@ fn changed(places: &Places, old: &Lit, new: &Lit) -> Vec<NSRect> {
     if steps(old) != steps(new) {
         parts.extend(places.steps);
     }
-    let words = |lit: &Lit| (steps(lit), lit.too_fast, lit.play.map(|play| (play.watch, play.waits, play.wrong_turn, play.starts_over, play.hopping)));
+    let words = |lit: &Lit| {
+        let play = lit.play.map(|play| {
+            (play.watch, play.waits, play.wrong_turn, play.starts_over, play.hopping, play.shot, play.slid)
+        });
+        (steps(lit), lit.too_fast, lit.shot, play)
+    };
     if words(old) != words(new) {
         parts.extend(places.words);
     }
@@ -481,6 +529,8 @@ struct Scene {
     lit: Lit,
     steps: Vec<Step>,
     paint: Paint,
+    /// There is room for words about each shot.
+    shots: bool,
 }
 
 impl Scene {
@@ -501,10 +551,15 @@ impl Scene {
             let mut line = place;
             if let Some(more) = play.say_more(&self.steps) {
                 line.size.height /= 2.0;
-                draw_text(more, line.inset(key * 0.04), key * 0.31, &white(0.75));
+                draw_text(&more, line.inset(key * 0.04), key * 0.31, &white(0.75));
                 line.origin.y += line.size.height * 0.92;
             }
             draw_text(&words, line, key * 0.36, &white(1.0));
+        }
+        if let (Some(place), None, Some(shot)) = (wanted(places.words), &lit.play, lit.shot) {
+            // Without the mouse, the ring goes around the words.
+            let ring = paint.shot_ring(shot).filter(|_| places.mouse.is_none());
+            draw_shot(place, key, shot, self.look.shot_tips, ring);
         }
         for (at, name) in ["W", "A", "S", "D"].into_iter().enumerate() {
             if let Some(place) = wanted(Some(places.keys[at])) {
@@ -532,6 +587,7 @@ impl Scene {
             let track = place.inset(place.size.height * 0.25);
             let track = rect(place.origin.x, track.origin.y, place.size.width, track.size.height);
             match &lit.play {
+                Some(Moment { speed: Some(speed), .. }) => self.draw_speed_bar(track, *speed),
                 Some(play) => self.draw_path(track, play),
                 None => self.draw_bar(track),
             }
@@ -627,7 +683,11 @@ impl Scene {
     /// The mouse, with an arrow for the way the screen turns and how many degrees it was.
     fn draw_mouse(&self, area: NSRect, key: f64) {
         let (x, y) = (area.origin.x + area.size.width / 2.0, area.origin.y + area.size.height / 2.0);
-        let palm = self.draw_mouse_body(x, y, key);
+        let palm = self.draw_mouse_body(x, y, key, self.lit.clicks);
+        let shot = self.lit.shot.filter(|_| self.shots);
+        if let Some(ring) = shot.and_then(|shot| self.paint.shot_ring(shot)) {
+            draw_ring(mouse_body(x, y, key), key * MOUSE_CORNER, key, ring);
+        }
         if self.lit.turn.is_some() {
             draw_text(&format!("{}°", self.lit.swung), palm, key * 0.36, &white(1.0));
         }
@@ -647,19 +707,22 @@ impl Scene {
         let half = key * MOUSE_WIDTH / 2.0;
         let x = area.origin.x + half + (area.size.width - 2.0 * half) * f64::from(play.mouse) / 1000.0;
         let y = area.origin.y + area.size.height / 2.0;
-        let palm = self.draw_mouse_body(x, y, key);
+        // The replay clicks for the user.
+        let clicks = if play.watch { [play.click, false] } else { self.lit.clicks };
+        let palm = self.draw_mouse_body(x, y, key, clicks);
         let step = play.step.map(|step| self.steps[step]).filter(|step| step.degrees > 0.0);
         if let Some(step) = step {
             self.paint.color.setFill();
             arrow_shape(x, palm.origin.y + palm.size.height / 2.0, key * 1.2, side(step.turn)).fill();
         }
-        if let Some(ring) = self.paint.ring(step.is_some(), play.wrong_turn) {
+        let wrong = play.wrong_turn || play.is_bad_shot();
+        if let Some(ring) = self.paint.ring(step.is_some() || play.click, wrong) {
             draw_ring(mouse_body(x, y, key), key * MOUSE_CORNER, key, ring);
         }
     }
 
     /// The mouse with its two buttons. Returns the empty part below them.
-    fn draw_mouse_body(&self, x: f64, y: f64, key: f64) -> NSRect {
+    fn draw_mouse_body(&self, x: f64, y: f64, key: f64, clicks: [bool; 2]) -> NSRect {
         let body = mouse_body(x, y, key);
         let NSRect { origin, size } = body;
         let shape = rounded(body, key * MOUSE_CORNER);
@@ -672,7 +735,7 @@ impl Scene {
         shape.addClip();
         self.paint.color.setFill();
         for (button, left) in [origin.x, x].into_iter().enumerate() {
-            if self.lit.clicks[button] {
+            if clicks[button] {
                 NSBezierPath::fillRect(rect(left, split, half, tall));
             }
         }
@@ -687,7 +750,7 @@ impl Scene {
         for path in [&shape, &lines] {
             path.setLineWidth((key / 24.0).max(1.0));
             path.stroke();
-            if self.lit.clicks == [true; 2] {
+            if clicks == [true; 2] {
                 black(0.5).setStroke(); // or the line between them would vanish
             }
         }
@@ -712,6 +775,24 @@ impl Scene {
         let x = at(f64::from(play.mouse) / 1000.0);
         self.paint.color.setFill();
         rounded(rect(x - height / 2.0, track.origin.y, height, height).inset(height * 0.1), height / 2.0).fill();
+    }
+
+    /// How fast the user is, in a shooting lesson. Left of the line they are slow enough.
+    fn draw_speed_bar(&self, track: NSRect, speed: u32) {
+        let shape = draw_track(track);
+        let far = |speed: u32| track.size.width * f64::from(speed.min(100)) / 100.0;
+        let fill = |from: f64, to: f64, solid: f64| {
+            self.paint.color.colorWithAlphaComponent(solid).setFill();
+            NSBezierPath::fillRect(rect(track.origin.x + from, track.origin.y, to - from, track.size.height));
+        };
+        NSGraphicsContext::saveGraphicsState_class();
+        shape.addClip();
+        fill(0.0, far(STEADY), 0.3);
+        fill(0.0, far(speed), 1.0);
+        NSGraphicsContext::restoreGraphicsState_class();
+        white(0.4).setStroke();
+        shape.stroke();
+        draw_mark(track.origin.x + far(STEADY), track);
     }
 
     /// How far the screen turned, from the middle to the side it turns to.
@@ -751,6 +832,10 @@ fn side(turn: Turn) -> f64 {
 fn step_words(step: &Step) -> String {
     if step.is_flick() {
         return "flick".to_owned();
+    } else if step.click {
+        return "click".to_owned();
+    } else if step.stop {
+        return if step.keys().is_empty() { "let go".to_owned() } else { format!("tap {}", step.keys()) };
     }
     let keys: String = ["W", "A", "S", "D"].into_iter().zip(step.keys).filter(|key| key.1).map(|key| key.0).collect();
     match (keys.is_empty(), step.space) {
@@ -786,6 +871,24 @@ fn draw_key(name: &str, area: NSRect, key: f64, text: f64, down: bool, paint: &P
     draw_text(name, area, text * 0.42, &ink);
     if let Some(ring) = ring {
         draw_ring(area, corner, key, ring);
+    }
+}
+
+/// If the user stood still when they shot, and what to do better.
+fn draw_shot(area: NSRect, key: f64, shot: Shot, tips: bool, ring: Option<&NSColor>) {
+    let wide = (key * 6.4).min(area.size.width);
+    let place = rect(area.origin.x + (area.size.width - wide) / 2.0, area.origin.y, wide, area.size.height);
+    black(0.6).setFill();
+    rounded(place, key * 0.3).fill();
+    let mut line = place;
+    if let Some(more) = shot.say_more().filter(|_| tips) {
+        line.size.height /= 2.0;
+        draw_text(&more, line.inset(key * 0.04), key * 0.31, &white(0.75));
+        line.origin.y += line.size.height * 0.92;
+    }
+    draw_text(shot.say(), line, key * 0.36, &white(1.0));
+    if let Some(ring) = ring {
+        draw_ring(place, key * 0.3, key, ring);
     }
 }
 

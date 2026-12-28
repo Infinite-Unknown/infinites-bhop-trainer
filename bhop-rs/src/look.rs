@@ -1,12 +1,16 @@
 //! What the overlay shows, and how it looks. No macOS calls in here.
 
 use crate::coach::Moment;
+use crate::shoot::Shot;
 use crate::strafe::{Keys, Turn};
 
 /// Smallest and biggest size of one key, in points.
 pub const SIZES: (u32, u32) = (24, 96);
 /// Least and most solid, in percent.
 pub const SOLID: (u32, u32) = (20, 100);
+
+/// Shortest and longest time to show how a shot went, in milliseconds.
+pub const SHOT_TIMES: (u32, u32) = (500, 4000);
 
 /// Strictest and loosest "too fast" line, in percent.
 pub const LIMITS: (u32, u32) = (50, 200);
@@ -31,6 +35,14 @@ pub struct Look {
     /// Put a ring around mistakes, in this color.
     pub mistakes: bool,
     pub mistake_color: u32,
+    /// How to show a checked shot: with words, with a ring around the mouse, or both.
+    pub shot_words: bool,
+    pub shot_ring: bool,
+    /// Say what to do better too.
+    pub shot_tips: bool,
+    /// The ring of a good shot. A bad one has the color of a mistake.
+    pub shot_color: u32,
+    pub shot_time: u32,
     /// The middle of the overlay on the screen. `None` until the user moves it somewhere.
     pub place: Option<(i32, i32)>,
 }
@@ -49,8 +61,20 @@ impl Default for Look {
             limit: 100,
             mistakes: true,
             mistake_color: 0xFF_3B30,
+            shot_words: true,
+            shot_ring: true,
+            shot_tips: true,
+            shot_color: 0xFF_FFFF,
+            shot_time: 1500,
             place: None,
         }
+    }
+}
+
+impl Look {
+    /// Checked shots need words. A ring alone is only enough if there is a mouse to put it on.
+    pub fn says_shots(&self) -> bool {
+        self.shot_words || !self.shot_ring || !self.mouse
     }
 }
 
@@ -72,6 +96,8 @@ pub struct Lit {
     /// or do not want to see it.
     pub course: Option<i32>,
     pub speed: Option<u32>,
+    /// How the last shot went, for a moment.
+    pub shot: Option<Shot>,
     /// A replay that is running.
     pub play: Option<Moment>,
 }
@@ -80,7 +106,7 @@ impl Lit {
     /// True if this differs from `old` in more than how far the mouse went.
     pub fn is_news(&self, old: &Self) -> bool {
         let steady = |lit: &Self| {
-            let play = lit.play.map(|play| Moment { mouse: 0, ..play });
+            let play = lit.play.map(|play| Moment { mouse: 0, speed: None, ..play });
             Self { swung: 0, room: lit.room.map(|_| 0), course: lit.course.map(|_| 0), speed: None, play, ..*lit }
         };
         steady(self) != steady(old)

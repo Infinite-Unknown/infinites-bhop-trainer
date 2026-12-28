@@ -1,4 +1,4 @@
-//! The user's named configs. Each one holds a full set of settings.
+//! The user's named configs. Each one holds everything the user can change.
 
 use crate::hop::Settings;
 
@@ -68,6 +68,13 @@ impl Configs {
         }
     }
 
+    /// Puts a config from somewhere else at the end and switches to it.
+    pub fn take(&mut self, config: Config) {
+        let name = self.tidy(&config.name, None).or_else(|| self.tidy("Imported", None));
+        self.list.push(Config { name: name.unwrap_or_default(), ..config });
+        self.current = self.list.len() - 1;
+    }
+
     pub fn rename(&mut self, name: &str) {
         if let Some(name) = self.tidy(name, Some(self.current)) {
             self.list[self.current].name = name;
@@ -116,8 +123,11 @@ mod tests {
         c.settings_mut().random = 40;
         c.select(0);
         assert_eq!((c.name(), c.settings().random), ("My config", 5));
+        c.settings_mut().look.size = 70;
+        c.settings_mut().lesson.page = 3;
         c.select(1);
         assert_eq!((c.name(), c.settings().random), ("Obby", 40));
+        assert_eq!((c.settings().look.size, c.settings().lesson.page), (48, 0), "the other tabs too");
         c.select(99);
         assert_eq!(c.name(), "Obby");
     }
@@ -138,6 +148,18 @@ mod tests {
         assert_eq!(c.name(), "My config 2");
         c.rename(&"é".repeat(80));
         assert_eq!(c.name().chars().count(), LONGEST_NAME);
+    }
+
+    #[test]
+    fn a_config_from_a_file_never_replaces_one() {
+        let mut c = Configs::default();
+        let settings = Settings { random: 33, ..Settings::default() };
+        c.take(Config { name: "My config".to_owned(), settings: settings.clone() });
+        assert_eq!((names(&c), c.name(), c.settings().random), (vec!["My config", "My config 2"], "My config 2", 33));
+        c.take(Config { name: "  ".to_owned(), settings });
+        assert_eq!(c.name(), "Imported");
+        c.select(0);
+        assert_eq!(c.settings(), &Settings::default());
     }
 
     #[test]

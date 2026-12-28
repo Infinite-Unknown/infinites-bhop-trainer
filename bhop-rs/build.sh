@@ -4,7 +4,8 @@ set -eu
 cd "$(dirname "$0")"
 if [ -f "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env"; fi
 
-if pgrep -xq Bhop; then
+# Only the app that gets replaced has to be closed.
+if pgrep -qf "^$(cd .. && pwd)/Bhop.app/Contents/MacOS/Bhop"; then
     echo "Bhop is running. Quit it first (red button or Cmd+Q), then run this again."
     exit 1
 fi

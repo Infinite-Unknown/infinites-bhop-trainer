@@ -2,11 +2,16 @@
 
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSBezierPath, NSColor, NSLineCapStyle, NSTextAlignment, NSTextField, NSView};
+use objc2_app_kit::{
+    NSBezierPath, NSColor, NSLineCapStyle, NSLineJoinStyle, NSTextAlignment, NSTextField, NSView,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::controls::{label, semibold};
+use crate::course::Course;
 use crate::hop::{self, Timing};
+use crate::shoot::STEADY;
+use crate::strafe::Keys;
 
 const HEIGHT: f64 = 96.0;
 
@@ -147,6 +152,78 @@ impl Weave {
             weave.addSubview(&letter);
         }
         weave
+    }
+}
+
+define_class!(
+    /// Draws a counter strafe: the speed falls much faster with the other key.
+    // SAFETY: NSView may be subclassed, and there is no Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    pub struct Stop;
+
+    impl Stop {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let quick = hop::state().configs.settings().quick();
+            draw_stop(self.bounds(), quick);
+        }
+    }
+);
+
+/// Where the user lets go, and how much time fits in the picture.
+const LET_GO: f64 = 120.0;
+const STOP_MS: f64 = 420.0;
+
+fn draw_stop(area: NSRect, quick: f64) {
+    draw_panel(area);
+    let (low, high) = (14.0, 72.0);
+    let height = |speed: f64| low + (high - low) * speed;
+    let steady = height(f64::from(STEADY) / 100.0);
+    // In here you hit.
+    NSColor::controlAccentColor().colorWithAlphaComponent(0.16).setFill();
+    NSBezierPath::fillRect(NSRect::new(NSPoint::ZERO, NSSize::new(area.size.width, steady)));
+
+    const NONE: Keys = [false; 4];
+    let left = area.size.width - LET_GO;
+    // The real curves for this game, from running to the right until standing.
+    let curve = |keys: Keys| {
+        let path = NSBezierPath::bezierPath();
+        path.moveToPoint(NSPoint::new(0.0, high));
+        for (ms, speed) in Course::slow_down(keys, quick, STOP_MS as u32).into_iter().enumerate() {
+            path.lineToPoint(NSPoint::new(LET_GO + left * ms as f64 / STOP_MS, height(speed)));
+        }
+        path.setLineCapStyle(NSLineCapStyle::Round);
+        path.setLineJoinStyle(NSLineJoinStyle::Round);
+        path
+    };
+    let slide = curve(NONE);
+    slide.setLineWidth(2.0);
+    NSColor::tertiaryLabelColor().setStroke();
+    slide.stroke();
+    let stop = curve([false, true, false, false]);
+    stop.setLineWidth(4.0);
+    NSColor::controlAccentColor().setStroke();
+    stop.stroke();
+}
+
+impl Stop {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: NSView's plain init is always fine to call.
+        let stop: Retained<Self> = unsafe { msg_send![Self::alloc(mtm), init] };
+        fix_height(&stop, HEIGHT);
+        for (text, x, y, width) in [
+            ("hold D", 12.0, 48.0, 90.0),
+            ("tap A", 98.0, 34.0, 50.0),
+            ("only let go", 258.0, 44.0, 100.0),
+            ("shoot here", 12.0, 9.0, 90.0),
+        ] {
+            let words = label(&NSString::from_str(text), 12.0, semibold(), mtm);
+            words.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            words.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, 18.0)));
+            stop.addSubview(&words);
+        }
+        stop
     }
 }
 

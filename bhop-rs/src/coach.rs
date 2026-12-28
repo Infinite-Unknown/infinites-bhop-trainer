@@ -4,11 +4,14 @@
 //! going by hopping, and then do the steps as slowly as they like. After a mistake they have
 //! to stop hopping and start over, because in a real run the speed is gone too. That goes on
 //! until they have had enough.
+//!
+//! Shooting lessons are on the ground, and there the shot itself says if it was right.
 //! No macOS calls in here, so it is easy to test.
 
 use std::time::{Duration, Instant};
 
 use crate::learn::{Lesson, NONE, Step, mouse_path};
+use crate::shoot::{STEADY, Shot};
 use crate::strafe::{Keys, Turn};
 
 /// One beat in a real run, in seconds: four strafes a second.
@@ -54,12 +57,24 @@ pub struct Moment {
     pub starts_over: bool,
     pub by_hand: bool,
     pub hopping: bool,
+    /// Click now.
+    pub click: bool,
+    /// How the last shot of a shooting lesson went.
+    pub shot: Option<Shot>,
+    /// The user stopped, but without the other key.
+    pub slid: bool,
+    /// How fast the user is, in percent of running. Only in a shooting lesson.
+    pub speed: Option<u32>,
 }
 
 impl Moment {
     /// The user did this step wrong, and has not started over yet.
     pub fn is_wrong(&self) -> bool {
-        self.wrong_turn || self.wrong.contains(&true)
+        self.wrong_turn || self.wrong.contains(&true) || self.is_bad_shot()
+    }
+
+    pub fn is_bad_shot(&self) -> bool {
+        self.shot.is_some_and(|shot| !shot.is_good())
     }
 
     /// What to tell the user. `too_fast` is about the mouse.
@@ -71,10 +86,18 @@ impl Moment {
                 Self { waits: true, by_hand: true, .. } => "Get ready: tap Space",
                 Self { waits: true, .. } => "Get ready: hold Space",
                 Self { over: 0, .. } => "Click Show me",
+                Self { shot: Some(Shot::Good(Some(ms))), .. } => return format!("Good! Stopped and shot in {ms} ms"),
                 _ => "Good!",
             };
             return text.to_owned();
         };
+        if self.slid {
+            return format!("You only slid. {}", capital(&step.say(false)));
+        }
+        if let Some(shot) = self.shot.filter(|_| self.is_bad_shot()) {
+            let more = shot.say_more().map(|more| format!(". {more}")).unwrap_or_default();
+            return format!("{}{more}", shot.say());
+        }
         let start = match self {
             Self { watch: true, .. } => "Watch",
             Self { wrong_turn: true, .. } => "Wrong way",
@@ -87,22 +110,28 @@ impl Moment {
     }
 
     /// A second line, for when it is not clear how to go on.
-    pub fn say_more(&self, steps: &[Step]) -> Option<&'static str> {
+    pub fn say_more(&self, steps: &[Step]) -> Option<String> {
         if self.waits {
-            return Some(if self.by_hand { "Again each time you land" } else { "Then do the move" });
+            return Some(if self.by_hand { "Again each time you land" } else { "Then do the move" }.to_owned());
         }
         self.is_wrong().then(|| match (steps[0].is_run(), self.by_hand, self.hopping) {
-            (true, ..) => "Press W to start over",
+            (true, ..) => return format!("Press {} to start over", steps[0].keys()),
             (_, false, true) => "Let go of Space",
             (_, false, false) => "Hold Space to start over",
             (_, true, true) => "Stop tapping Space",
             (_, true, false) => "Tap Space to start over",
-        })
+        }.to_owned())
     }
 }
 
+/// The same words with a big first letter.
+fn capital(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
+}
+
 /// What the user does, for `Coach::follow`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Doing {
     pub keys: Keys,
     /// They keep hopping. By hand that means the last tap was not long ago.
@@ -115,6 +144,10 @@ pub struct Doing {
     pub turning: Option<Turn>,
     /// They want to know about mistakes. Otherwise only the right moves matter.
     pub strict: bool,
+    /// They just shot, and it went like this.
+    pub shot: Option<Shot>,
+    /// How fast they are, in percent of running.
+    pub speed: u32,
 }
 
 /// A lesson that is on the screen: first the replay, then the user's turn.
@@ -133,7 +166,13 @@ impl Coach {
         let beat = Duration::from_secs_f64(BEAT * 100.0 / f64::from(lesson.speed.max(1)));
         // A moment to look before it starts
         let began = now + beat.clamp(Duration::from_millis(500), Duration::from_secs(1));
-        Self { path: mouse_path(&steps), steps, by_hand: lesson.by_hand, began, beat, practice: None }
+        // On the ground nobody hops, so Space stays as it is.
+        let by_hand = lesson.by_hand && steps.iter().any(|step| !step.is_on_the_ground());
+        Self { path: mouse_path(&steps), steps, by_hand, began, beat, practice: None }
+    }
+
+    pub fn is_about_shooting(&self) -> bool {
+        self.steps.iter().any(|step| step.click)
     }
 
     /// How many beats have passed, with the part of the one that is running.
@@ -171,7 +210,8 @@ impl Coach {
             let step = (practice.finished.is_none() && !practice.waits).then_some(practice.step);
             let over = if practice.finished.is_some() { self.steps.len() } else { practice.step };
             let part = step.map_or(0.0, |step| practice.turned / self.steps[step].degrees.max(1.0));
-            let Mistake { wrong, turn: wrong_turn } = practice.mistake.map(|mistake| mistake.0).unwrap_or_default();
+            let Mistake { wrong, turn: wrong_turn, shot, slid } =
+                practice.mistake.map(|mistake| mistake.0).unwrap_or_default();
             return Moment {
                 watch: false,
                 waits: practice.waits,
@@ -184,13 +224,25 @@ impl Coach {
                 starts_over: practice.starts_over && step == Some(0),
                 by_hand: self.by_hand,
                 hopping: practice.hopping,
+                click: step.is_some_and(|step| self.steps[step].click) && practice.mistake.is_none(),
+                shot: shot.or(practice.good_shot),
+                slid,
+                speed: self.is_about_shooting().then_some(practice.speed),
             };
         }
         let over = (self.beats(now) as usize).min(self.steps.len());
         let step = (now >= self.began && over < self.steps.len()).then_some(over);
         let part = self.beats(now).fract();
         let ease = (1.0 - (part * std::f64::consts::PI).cos()) / 2.0;
-        let hops = step.is_some_and(|step| !self.steps[step].is_run());
+        let doing = step.map(|step| self.steps[step]);
+        let hops = doing.is_some_and(|step| !step.is_on_the_ground());
+        // Sliding to a stop takes all of the beat, and the other key about half of it.
+        let speed = match doing {
+            Some(Step { stop: true, keys: NONE, .. }) => 100.0 * (1.0 - part),
+            Some(Step { stop: true, .. }) => 100.0 * (1.0 - part / 0.5).max(0.0),
+            Some(Step { click: false, .. }) => 100.0,
+            _ => 0.0,
+        };
         Moment {
             watch: true,
             step,
@@ -199,6 +251,8 @@ impl Coach {
             space: hops && (!self.by_hand || part < 0.5),
             mouse: mouse(over, if step.is_some() { ease } else { 0.0 }),
             by_hand: self.by_hand,
+            click: doing.is_some_and(|step| step.click) && part < 0.6,
+            speed: self.is_about_shooting().then_some(speed as u32),
             ..Moment::default()
         }
     }
@@ -208,6 +262,8 @@ impl Coach {
 struct Mistake {
     wrong: Keys,
     turn: bool,
+    shot: Option<Shot>,
+    slid: bool,
 }
 
 /// The user's turn.
@@ -234,6 +290,8 @@ struct Practice {
     landed: Option<Instant>,
     last_tap: Option<Instant>,
     last_action: Instant,
+    speed: u32,
+    good_shot: Option<Shot>,
 }
 
 impl Practice {
@@ -255,6 +313,8 @@ impl Practice {
             landed: None,
             last_tap: None,
             last_action: now,
+            speed: 0,
+            good_shot: None,
         }
     }
 
@@ -265,6 +325,7 @@ impl Practice {
             hopping: self.hopping,
             last_tap: self.last_tap,
             last_action: self.last_action,
+            speed: self.speed,
             ..Self::new(steps, now)
         };
     }
@@ -278,7 +339,7 @@ impl Practice {
         if doing.tapped {
             self.last_tap = Some(now);
         }
-        (self.keys, self.hopping) = (doing.keys, doing.hopping);
+        (self.keys, self.hopping, self.speed) = (doing.keys, doing.hopping, doing.speed);
 
         if let Some((_, since)) = self.mistake {
             let goes = if steps[0].is_run() { pressed && now >= since + STILL_GOING } else { takes_off };
@@ -309,17 +370,49 @@ impl Practice {
         }
         self.landed = None;
 
+        if steps.iter().any(|step| step.click) && self.follow_shot(steps, doing, now) {
+            return;
+        }
         let step = &steps[self.step];
         let is_last = self.step + 1 == steps.len();
         if self.is_done(step, is_last, by_hand, doing, now) {
-            (self.began, self.last_action) = (now, now);
-            (self.turned, self.without, self.held, self.wrong) = (0.0, 0.0, None, None);
-            if is_last { self.finished = Some(now) } else { self.step += 1 }
+            self.go_on(is_last, now);
             return;
         }
         if doing.strict {
             self.look_for_mistakes(step, doing, now);
         }
+    }
+
+    fn go_on(&mut self, is_last: bool, now: Instant) {
+        (self.began, self.last_action) = (now, now);
+        (self.turned, self.without, self.held, self.wrong) = (0.0, 0.0, None, None);
+        if is_last { self.finished = Some(now) } else { self.step += 1 }
+    }
+
+    /// The parts of a shooting lesson where the user stops and shoots. How long they take is up
+    /// to the ground, so only the speed and the shot count. Returns false if this step is
+    /// like any other.
+    fn follow_shot(&mut self, steps: &[Step], doing: Doing, now: Instant) -> bool {
+        let step = &steps[self.step];
+        let mut mistake = Mistake { shot: doing.shot.filter(|shot| !shot.is_good()), ..Mistake::default() };
+        if step.stop && mistake.shot.is_none() {
+            let steady = doing.speed <= STEADY;
+            if if step.keys == NONE { steady } else { doing.keys == step.keys } {
+                self.go_on(false, now);
+            } else if steady && doing.keys == NONE {
+                mistake = Mistake { slid: true, wrong: step.keys, ..mistake };
+            }
+        }
+        if mistake != Mistake::default() {
+            if doing.strict { self.mistake = Some((mistake, now)) } else { self.restart(steps, now) }
+            return true;
+        }
+        if steps[self.step].click && doing.shot.is_some() {
+            self.good_shot = doing.shot;
+            self.go_on(self.step + 1 == steps.len(), now);
+        }
+        !step.is_run()
     }
 
     fn is_done(&mut self, step: &Step, is_last: bool, by_hand: bool, doing: Doing, now: Instant) -> bool {
@@ -356,6 +449,7 @@ impl Practice {
                 !step.any_keys && (if step.keys[key] { forgot && !doing.keys[key] } else { doing.keys[key] })
             }),
             turn: step.degrees > 0.0 && doing.turning == Some(step.turn.other()),
+            ..Mistake::default()
         };
         if mistake == Mistake::default() || now < self.began + GRACE {
             self.wrong = None;
@@ -372,7 +466,7 @@ impl Practice {
             return !steps[0].is_run() && !self.hopping;
         }
         let step = &steps[self.step];
-        if self.finished.is_some() || step.is_run() {
+        if self.finished.is_some() || step.is_on_the_ground() {
             return false;
         }
         if by_hand { step.space || self.last_tap.is_none_or(|last| now >= last + NEXT_TAP) } else { !self.hopping }
@@ -382,7 +476,9 @@ impl Practice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::learn::WAYS;
+    use crate::course::Course;
+    use crate::learn::{Level, WAYS};
+    use crate::shoot::Shots;
 
     const W: Keys = WAYS[0].1;
     const A: Keys = WAYS[1].1;
@@ -390,7 +486,7 @@ mod tests {
     const D: Keys = WAYS[3].1;
 
     fn lesson() -> Lesson {
-        Lesson { advanced: true, from: 0, to: 1, ..Lesson::default() }
+        Lesson { level: Level::Advanced, from: 0, to: 1, ..Lesson::default() }
     }
 
     fn page(page: usize) -> Lesson {
@@ -427,7 +523,7 @@ mod tests {
             for _ in 0..ms / 10 {
                 self.now += Duration::from_millis(10);
                 let right = right / (ms / 10) as f64;
-                let doing = Doing { keys, hopping: self.hopping, tapped: false, right, turning, strict: true };
+                let doing = Doing { keys, hopping: self.hopping, right, turning, strict: true, ..Doing::default() };
                 self.coach.follow(doing, self.now);
             }
             self.coach.moment(self.now)
@@ -435,7 +531,7 @@ mod tests {
 
         fn tap(&mut self, keys: Keys) -> Moment {
             self.hopping = true;
-            let doing = Doing { keys, hopping: true, tapped: true, right: 0.0, turning: None, strict: true };
+            let doing = Doing { keys, hopping: true, tapped: true, strict: true, ..Doing::default() };
             self.coach.follow(doing, self.now);
             self.coach.moment(self.now)
         }
@@ -445,7 +541,7 @@ mod tests {
         }
 
         fn say_more(&self) -> Option<&'static str> {
-            self.coach.moment(self.now).say_more(&self.coach.steps)
+            self.coach.moment(self.now).say_more(&self.coach.steps).map(|words| &*words.leak())
         }
     }
 
@@ -580,7 +676,7 @@ mod tests {
     #[test]
     fn with_mistakes_off_only_the_right_moves_count() {
         let mut user = User::ready(&lesson());
-        let doing = Doing { keys: A, hopping: true, tapped: false, right: 0.0, turning: None, strict: false };
+        let doing = Doing { keys: A, hopping: true, ..Doing::default() };
         for _ in 0..300 {
             user.now += Duration::from_millis(10);
             user.coach.follow(doing, user.now);
@@ -613,5 +709,123 @@ mod tests {
         let by_hand = Coach::new(&Lesson { speed: 50, by_hand: true, ..lesson() }, start);
         let space = |ms| by_hand.moment(start + Duration::from_millis(ms)).space;
         assert_eq!((space(600), space(900), space(1100)), (true, false, true), "one tap on each beat");
+    }
+
+    /// Somebody in a shooting lesson, with real ground under their feet.
+    struct Shooter {
+        coach: Coach,
+        course: Course,
+        shots: Shots,
+        now: Instant,
+    }
+
+    impl Shooter {
+        fn new(shot: usize) -> Self {
+            let start = Instant::now();
+            let coach = Coach::new(&Lesson { level: Level::Shooting, shot, by_hand: true, ..Lesson::default() }, start);
+            let now = start + Duration::from_secs(20);
+            let mut shooter = Self { coach, course: Course::default(), shots: Shots::default(), now };
+            shooter.go(NONE, 10);
+            shooter
+        }
+
+        /// Holds the keys this long, and then shoots or does not.
+        fn act(&mut self, keys: Keys, ms: u32, shoots: bool) -> Moment {
+            for n in 0..ms / 5 {
+                self.now += Duration::from_millis(5);
+                self.course.step(0.0, keys, false, 1.0, self.now);
+                self.shots.follow(&self.course, keys, self.now);
+                let shoots = shoots && n + 1 == ms / 5;
+                let shot = shoots.then(|| self.shots.shoot(&self.course, keys, 1.0, false, self.now));
+                let doing = Doing { keys, strict: true, shot, speed: self.course.speed(), ..Doing::default() };
+                self.coach.follow(doing, self.now);
+            }
+            self.coach.moment(self.now)
+        }
+
+        fn go(&mut self, keys: Keys, ms: u32) -> Moment {
+            self.act(keys, ms, false)
+        }
+
+        fn shoot(&mut self, keys: Keys, ms: u32) -> Moment {
+            self.act(keys, ms, true)
+        }
+
+        fn say(&self) -> String {
+            self.coach.moment(self.now).say(&self.coach.steps, false)
+        }
+    }
+
+    #[test]
+    fn a_counter_strafe_and_a_shot() {
+        let mut user = Shooter::new(1);
+        assert_eq!(user.say(), "Your turn: hold D");
+        assert!(!user.coach.by_hand && !user.go(NONE, 10).space, "Space has nothing to do here");
+        assert_eq!(user.go(D, 1200).step, Some(1), "they can run as long as they like");
+        assert_eq!(user.say(), "Your turn: let go, tap A");
+        assert!(user.go(A, 40).click);
+        assert_eq!(user.say(), "Your turn: click now");
+        assert_eq!(user.shoot(A, 60).over, 3);
+        assert_eq!(user.say(), "Good! Stopped and shot in 95 ms");
+        user.go(NONE, 1500);
+        assert_eq!(user.say(), "Your turn: hold D", "and again");
+
+        // As slow as they like: a short tap, a break, and then the shot
+        user.go(D, 600);
+        user.go(A, 100);
+        user.go(NONE, 1500);
+        assert_eq!(user.shoot(NONE, 10).over, 3);
+    }
+
+    #[test]
+    fn shooting_mistakes_say_what_was_wrong() {
+        let after = |keys, ms| {
+            let mut user = Shooter::new(1);
+            user.go(D, 700);
+            let moment = user.shoot(keys, ms);
+            assert!(moment.is_wrong(), "{moment:?}");
+            assert_eq!(moment.say_more(&user.coach.steps).unwrap(), "Press D to start over");
+            (user.say(), user)
+        };
+        assert_eq!(after(D, 50).0, "You were running. Let go of D, tap A");
+        assert!(after(A, 30).0.starts_with("Too early. Wait "));
+        assert_eq!(after(A, 280).0, "Too late. Tap the other key shorter");
+        assert_eq!(after(NONE, 100).0, "Too early. Tap A to stop faster");
+        let (slid, mut user) = after(NONE, 400);
+        assert_eq!(slid, "You only slid. Let go, tap A");
+        user.go(D, 200);
+        assert_eq!(user.say(), slid, "still going on");
+        user.go(NONE, 400);
+        user.go(D, 20);
+        assert_eq!(user.say(), "Start over: hold D");
+    }
+
+    #[test]
+    fn letting_go_is_enough_in_the_first_shooting_lesson() {
+        let mut user = Shooter::new(0);
+        user.go(D, 700);
+        assert_eq!(user.say(), "Your turn: let go and slide");
+        assert!(user.shoot(NONE, 100).is_bad_shot());
+        user.go(NONE, 600);
+        user.go(D, 700);
+        assert!(user.go(NONE, 250).click);
+        assert_eq!(user.shoot(NONE, 10).over, 3);
+    }
+
+    #[test]
+    fn both_ways_and_the_replay() {
+        let mut user = Shooter::new(3);
+        user.go(D, 600);
+        user.shoot(A, 100);
+        assert_eq!(user.say(), "Your turn: hold A");
+        user.go(A, 700);
+        assert_eq!(user.shoot(D, 100).over, 6);
+
+        let start = Instant::now();
+        let coach = Coach::new(&Lesson { level: Level::Shooting, shot: 1, speed: 25, ..Lesson::default() }, start);
+        let at = |ms: u64| coach.moment(start + Duration::from_millis(1000 + ms));
+        assert_eq!((at(500).speed, at(500).space, at(500).click), (Some(100), false, false));
+        assert_eq!((at(1600).step, at(1600).speed), (Some(1), Some(0)));
+        assert!(at(2100).click && !at(2900).click);
     }
 }

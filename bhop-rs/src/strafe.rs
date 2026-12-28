@@ -165,6 +165,8 @@ pub struct Rules {
     pub pixels_per_degree: f64,
     /// Space is down, so the user is in the air nearly all of the time.
     pub jumping: bool,
+    /// Keys to hold as well, to stop the user on the ground.
+    pub brake: Keys,
 }
 
 #[derive(Default)]
@@ -173,6 +175,9 @@ pub struct Strafer {
     pub held: Keys,
     /// The real W, A, S and D, when the user presses those too.
     real: Keys,
+    /// The game must not see the real ones for now, and these it thinks are up already.
+    frozen: bool,
+    lifted: Keys,
     /// What the game should have down now, and what we have pressed in it.
     wanted: Keys,
     sent: Keys,
@@ -212,9 +217,14 @@ impl Strafer {
         self.active() || self.coast.is_some()
     }
 
+    /// Which of W, A, S and D the user holds.
+    pub fn real(&self) -> Keys {
+        self.real
+    }
+
     /// Which of W, A, S and D the game has down.
     pub fn down(&self) -> Keys {
-        std::array::from_fn(|key| self.sent[key] || self.real[key])
+        std::array::from_fn(|key| self.sent[key] || (self.real[key] && !self.lifted[key]))
     }
 
     /// Which way the screen is turning right now.
@@ -327,6 +337,9 @@ impl Strafer {
             Some(shift) => keys_at(shift.push),
             None => keys_for(self.held, turn),
         };
+        for key in 0..4 {
+            self.wanted[key] |= rules.brake[key];
+        }
         pixels
     }
 
@@ -371,10 +384,21 @@ impl Strafer {
     }
 
     /// The user pressed or let go of the real W, A, S or D. Returns true if the game must
-    /// not see it, because we still need that key down.
+    /// not see it, because we still need that key down, or up.
     pub fn real_key(&mut self, key: usize, down: bool) -> bool {
-        self.real[key] = down;
-        !down && self.sent[key]
+        let was_down = std::mem::replace(&mut self.real[key], down);
+        if down {
+            // This also hides a held key that keeps re-sending itself.
+            self.lifted[key] |= self.frozen && !was_down;
+            return self.lifted[key];
+        }
+        std::mem::take(&mut self.lifted[key]) || self.sent[key]
+    }
+
+    /// Hides the real keys from the game, or gives back the ones the user still holds.
+    /// `changes` then says what to press.
+    pub fn freeze(&mut self, on: bool) {
+        self.frozen = on;
     }
 
     /// Turns the screen one full circle to the left (1) or right (-1).
@@ -396,9 +420,19 @@ impl Strafer {
                 if self.wanted[key] == down && self.sent[key] != down {
                     self.sent[key] = down;
                     // The user's own finger may still be on it.
-                    if down || !self.real[key] {
+                    if down || !self.real[key] || self.lifted[key] {
                         changes.push((GAME_KEYS[key], down));
                     }
+                }
+                if !self.real[key] || self.wanted[key] {
+                    continue;
+                }
+                if self.frozen && !down && !self.lifted[key] {
+                    self.lifted[key] = true;
+                    changes.push((GAME_KEYS[key], false));
+                } else if !self.frozen && down && self.lifted[key] {
+                    self.lifted[key] = false;
+                    changes.push((GAME_KEYS[key], true));
                 }
             }
         }
@@ -493,6 +527,7 @@ mod tests {
         style: Style { angle: 20.0, swings: 4.0, natural: false },
         pixels_per_degree: 10.0,
         jumping: false,
+        brake: [false; 4],
     };
 
     fn no_luck() -> f64 {
@@ -816,13 +851,13 @@ mod tests {
     /// A player who does exactly what the lesson says.
     #[test]
     fn lessons_teach_moves_that_keep_the_speed() {
-        use crate::learn::{Lesson, WAYS};
+        use crate::learn::{Lesson, Level, WAYS};
         for ((from, to), physics) in (0..8).flat_map(|from| (0..8).map(move |to| (from, to))).flat_map(|ways| GAMES.map(|game| (ways, game))) {
             let mut p = Player::new(JUMPING, physics).flying(WAYS[from].1);
             for round in 0..2 {
                 // There, and then back again
-                let there = Lesson { advanced: true, from, to, ..Lesson::default() }.steps();
-                let back = Lesson { advanced: true, from: to, to: from, ..Lesson::default() }.steps();
+                let there = Lesson { level: Level::Advanced, from, to, ..Lesson::default() }.steps();
+                let back = Lesson { level: Level::Advanced, from: to, to: from, ..Lesson::default() }.steps();
                 for (n, step) in there.into_iter().chain(back).enumerate() {
                     let before = p.speed();
                     p.slowest = before;

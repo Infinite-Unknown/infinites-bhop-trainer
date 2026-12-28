@@ -15,6 +15,7 @@ mod look;
 mod overlay;
 mod pictures;
 mod settings;
+mod shoot;
 mod strafe;
 mod swing;
 mod window;
@@ -97,11 +98,7 @@ fn main() {
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    hop::update(|state| {
-        state.configs = settings::load();
-        state.look = settings::load_look();
-        state.lesson = settings::load_lesson();
-    });
+    hop::update(|state| state.configs = settings::load());
 
     // Pass another bundle ID to try it with a different app.
     let game = std::env::args().nth(1).filter(|arg| !arg.starts_with('-'));

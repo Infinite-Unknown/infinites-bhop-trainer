@@ -4,7 +4,7 @@
 
 # Infinite's Bhop Trainer
 
-**Auto hop and auto strafe for Roblox on Mac. And it teaches you how to bhop yourself.**
+**Auto hop, auto strafe and counter strafe for Roblox on Mac. And it teaches you how to do it all yourself.**
 
 Free, open source, high performance, no memory leaks. A native macOS app written in Rust.
 
@@ -29,8 +29,9 @@ Infinite's Bhop Trainer (the app is simply called **Bhop**) is a bunny hop and a
 - **Auto strafe.** Hold an arrow key while you hop. Bhop swings the screen and presses the right W, A, S and D, and you only aim. Want to move the mouse yourself? Then it just matches the keys to your mouse.
 - **Keeps your speed when you change direction.** It remembers which way you are really flying, so it avoids the keys that work as a brake.
 - **Shows the keys on top of the game.** See every key, click and turn. A line on the bar shows how fast you can turn before it slows you down.
-- **Shows where you really go.** In the air you can look one way and fly another. A dial shows your real direction, and a counter shows your speed. Both are new, and you can turn each one off.
-- **Teaches you.** Six short lessons for beginners, plus moves that change direction in all 8 ways.
+- **Shows where you really go.** In the air you can look one way and fly another. A dial shows your real direction, and a counter shows your speed. You can turn each one off.
+- **Counter strafes for shooters.** After each click it tells you if you stood still, or if you were too early or too late. It can also stop you by itself, when you let go of a key or right before you shoot.
+- **Teaches you.** Six short lessons for beginners, moves that change direction in all 8 ways, and four lessons about shooting.
 
 <div align="center">
 <img src="media/direction.png" width="720" alt="The direction dial and speed counter: running straight, flying one way while looking another, and standing still">
@@ -50,6 +51,21 @@ On the dial, up is where you look, and the arrow is where you really move. A spe
 
 Use **Auto hop** to practice only the strafes, or **Manual hop** to time every jump yourself.
 
+## Counter strafe: stop, then shoot
+
+<div align="center">
+<img src="media/shots.png" width="720" alt="The shot check: a good shot, a shot that was too early, and one that was too late">
+</div>
+
+In most shooters your bullets only go where you aim while you stand still. Letting go of the key is slow, because you slide. Tap the opposite key for a moment, and you stop more than twice as fast. That is a counter strafe.
+
+- **Check my shots** says after every click how it went, and what to do better.
+- **Learn → Shooting** shows you the move, and then it is your turn.
+- **Stop when I let go** taps the opposite key for you. It taps shorter when you are slower.
+- **Stop when I shoot** holds your click back until you stand, which is about 80 ms from a full run. Your own keys always win.
+
+It all works with the same guess of your speed, made with Counter-Strike's numbers. If Bhop says good but you miss, move the **Stop** slider up. All of this is in the **Shoot** tab, and it is off until you turn it on.
+
 ## Fast, light and out of your way
 
 | Test | Result |
@@ -66,18 +82,19 @@ It is made to not get in the way of your game:
 
 - **Clicks go through the overlay**, and it never takes the focus away from Roblox. It works in full screen too.
 - **Your mouse always aims.** Auto strafe only adds to it, and gives everything back when you let go.
+- **Your clicks go straight to the game.** Only **Stop when I shoot** holds one back, and only while you run.
 - **It sleeps when Roblox is not in front.** Your keys work as always in every other app.
 - **No stuck keys.** It lets go of everything when you stop, switch apps or quit.
 
-The only keys it takes from the game are the ones you pick for it.
+The only keys it takes from the game are the ones you pick for it. While **Stop when I shoot** stops you, it also holds back the movement keys for a moment.
 
 ## The app
 
-| Hop | Strafe | Visual | Learn |
-| :-: | :-: | :-: | :-: |
-| <img src="media/tab-hop.png" width="200" alt="Hop tab: speed, press and gap times, hop buttons"> | <img src="media/tab-strafe.png" width="200" alt="Strafe tab: who moves the screen, strafe keys, angle and swings"> | <img src="media/tab-visual.png" width="200" alt="Visual tab: size, colors, mistakes and position of the overlay"> | <img src="media/tab-learn.png" width="200" alt="Learn tab: simple and advanced lessons with a replay"> |
+| Hop | Strafe | Shoot | Visual | Learn |
+| :-: | :-: | :-: | :-: | :-: |
+| <img src="media/tab-hop.png" width="160" alt="Hop tab: speed, press and gap times, hop buttons"> | <img src="media/tab-strafe.png" width="160" alt="Strafe tab: who moves the screen, strafe keys, angle and swings"> | <img src="media/tab-shoot.png" width="160" alt="Shoot tab: checks your shots, and can stop you with a counter strafe"> | <img src="media/tab-visual.png" width="160" alt="Visual tab: size, colors, mistakes and position of the overlay"> | <img src="media/tab-learn.png" width="160" alt="Learn tab: lessons about hopping and shooting, with a replay"> |
 
-Save as many configs as you like and give them names. The overlay's size, color, position and parts can all be changed.
+**One config holds everything**, from all the tabs. Make as many as you like in the **Config** tab, give them names, and **export** one to keep it safe or to share it with a friend. **Import** adds it to your list. The overlay's size, color, position and parts can all be changed. Every slider has a small mark at its default, and a button to go back to it.
 
 ## Install
 
@@ -155,6 +172,14 @@ It does the same job, but AutoHotkey only runs on Windows. Bhop is a real Mac ap
 
 Yes. It is under the direction dial, and 100 is normal running. It is a guess, so it will not match the number your game shows.
 
+### Is there an auto counter strafe for Roblox on Mac?
+
+Yes. Turn on **Stop when I let go** or **Stop when I shoot** in the Shoot tab. To get good at it yourself, turn on **Check my shots** and go to **Learn**, then **Shooting**.
+
+### Can I share my bhop config with a friend?
+
+Yes. Click **Export** in the Config tab and send them the file. They click **Import**, and then **Measure** in the Strafe tab, because every mouse is different.
+
 ### How do I learn to bunny hop and air strafe?
 
 Open the **Learn** tab. It starts with what bhop is, then shows each move, lets you try it, and points out your mistakes. Turn auto hop off in the lessons to practice the timing too.
@@ -182,6 +207,7 @@ In the air, you only get faster by pushing at a right angle to the way you fly, 
 | [`swing.rs`](bhop-rs/src/swing.rs) | Moving the screen like a hand would |
 | [`flight.rs`](bhop-rs/src/flight.rs) | Guessing how fast you can turn |
 | [`course.rs`](bhop-rs/src/course.rs) | Guessing which way you really move, and how fast |
+| [`shoot.rs`](bhop-rs/src/shoot.rs) | Checking shots, and stopping with a counter strafe |
 | [`learn.rs`](bhop-rs/src/learn.rs), [`coach.rs`](bhop-rs/src/coach.rs) | The lessons, and checking what you do |
 | [`keys.rs`](bhop-rs/src/keys.rs) | Reading and sending keys on macOS |
 | [`window.rs`](bhop-rs/src/window.rs), [`overlay.rs`](bhop-rs/src/overlay.rs) | The window and the overlay |
@@ -196,7 +222,7 @@ To try it with another app, pass its bundle ID: `Bhop.app/Contents/MacOS/Bhop co
 
 ## Play fair
 
-Bhop presses keys and moves the mouse for you. Many bhop games do not allow that, above all on leaderboards, and you can get banned. Check the rules of your game first. Bhop does not try to hide from anti-cheat, and you use it at your own risk.
+Bhop presses keys and moves the mouse for you. Many bhop games do not allow that, above all on leaderboards, and you can get banned. Some shooters also kick or ban for automatic counter strafes. The shot check only watches, and presses nothing. Check the rules of your game first. Bhop does not try to hide from anti-cheat, and you use it at your own risk.
 
 This project has nothing to do with Roblox Corporation or Valve.
 

@@ -1,29 +1,82 @@
 //! Small helpers that build the window's labels, buttons and sliders.
 
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSButton, NSColor, NSFont, NSFontWeight, NSFontWeightRegular,
-    NSFontWeightSemibold, NSLayoutAttribute, NSSegmentSwitchTracking, NSSegmentedControl, NSSlider,
-    NSStackView, NSSwitch, NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
+    NSAccessibility, NSBezierPath, NSButton, NSColor, NSFont, NSFontWeight, NSFontWeightRegular,
+    NSFontWeightSemibold, NSImage, NSLayoutAttribute, NSLayoutConstraint, NSSegmentSwitchTracking,
+    NSSegmentedControl, NSSlider, NSStackView, NSSwitch, NSTextAlignment, NSTextField,
+    NSUserInterfaceLayoutOrientation, NSView,
 };
-use objc2_foundation::{NSArray, NSString, ns_string};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, ns_string};
 
 pub struct Slider {
     pub row: Retained<NSStackView>,
     slider: Retained<NSSlider>,
     value: Retained<NSTextField>,
+    /// Goes back to the default. Only there if it is not on it.
+    reset: Retained<NSButton>,
+    mark: Retained<Mark>,
+    default: u32,
 }
 
 impl Slider {
-    pub fn show(&self, amount: u32, text: &str) {
+    /// `words` says what an amount means, like "25 ms".
+    pub fn show(&self, amount: u32, words: impl Fn(u32) -> String) {
         self.slider.setIntegerValue(amount as isize);
-        self.value.setStringValue(&NSString::from_str(text));
+        self.value.setStringValue(&NSString::from_str(&words(amount)));
+        let back = NSString::from_str(&format!("Back to {}", words(self.default)));
+        self.reset.setToolTip(Some(&back));
+        self.reset.setAccessibilityLabel(Some(&back));
+        self.reset.setHidden(amount == self.default);
+        self.mark.setHidden(amount == self.default);
+    }
+
+    /// There is nothing to go back to right now.
+    pub fn hide_reset(&self) {
+        self.reset.setHidden(true);
     }
 
     pub fn amount(&self) -> u32 {
         self.slider.doubleValue().round() as u32
+    }
+}
+
+define_class!(
+    /// A small line on a slider, at its default. It is not there while the knob is.
+    // SAFETY: NSView may be subclassed, and there is no Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = (Retained<NSSlider>, u32)]
+    struct Mark;
+
+    impl Mark {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let (slider, default) = self.ivars();
+            let part = (f64::from(*default) - slider.minValue()) / (slider.maxValue() - slider.minValue());
+            // The middle of the knob never gets to the very end.
+            let (NSSize { width, height }, knob) = (self.bounds().size, slider.knobThickness());
+            let place = NSPoint::new(knob / 2.0 + (width - knob) * part - 1.0, height / 2.0 - 8.0);
+            // A gray that shows up in light and dark mode. System colors nearly vanish on the glass.
+            NSColor::colorWithSRGBRed_green_blue_alpha(0.62, 0.62, 0.64, 1.0).setFill();
+            NSBezierPath::fillRect(NSRect::new(place, NSSize::new(2.0, 16.0)));
+        }
+
+        /// The mouse is for the slider below.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, _place: NSPoint) -> Option<Retained<NSView>> {
+            None
+        }
+    }
+);
+
+impl Mark {
+    fn new(slider: Retained<NSSlider>, default: u32, mtm: MainThreadMarker) -> Retained<Self> {
+        let mark = Self::alloc(mtm).set_ivars((slider, default));
+        // SAFETY: NSView's plain init is always fine to call.
+        unsafe { msg_send![super(mark), init] }
     }
 }
 
@@ -87,6 +140,7 @@ pub fn slider(
     name: &NSString,
     meaning: &NSString,
     (min, max): (u32, u32),
+    default: u32,
     action: Sel,
     target: &AnyObject,
     mtm: MainThreadMarker,
@@ -107,9 +161,39 @@ pub fn slider(
     fix_width(&label, 52.0);
     let value = label_digits(mtm);
     fix_width(&value, 52.0);
-    let row = row(&[&label, &slider, &value], mtm);
-    row.setSpacing(10.0);
-    Slider { row, slider, value }
+    let reset = button(ns_string!(""), sel!(resetSlider:), target, mtm);
+    reset.setTag(default as isize);
+    reset.setBordered(false);
+    let picture =
+        NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("arrow.counterclockwise"), None);
+    reset.setImage(picture.as_deref());
+    reset.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    fix_width(&reset, 18.0);
+    let row = row(&[&label, &slider, &value, &reset], mtm);
+    row.setSpacing(8.0);
+    row.setDetachesHiddenViews(false); // or the slider jumps under the mouse
+
+    let mark = Mark::new(slider.clone(), default, mtm);
+    mark.setTranslatesAutoresizingMaskIntoConstraints(false);
+    row.addSubview(&mark);
+    NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
+        mark.leadingAnchor().constraintEqualToAnchor(&slider.leadingAnchor()),
+        mark.trailingAnchor().constraintEqualToAnchor(&slider.trailingAnchor()),
+        mark.topAnchor().constraintEqualToAnchor(&slider.topAnchor()),
+        mark.bottomAnchor().constraintEqualToAnchor(&slider.bottomAnchor()),
+    ]));
+    Slider { row, slider, value, reset, mark, default }
+}
+
+/// The slider next to this reset button goes back to its default, as if the user did it.
+pub fn reset_slider(button: &NSButton) {
+    // SAFETY: we only look at it, on the main thread.
+    let Some(row) = (unsafe { button.superview() }) else { return };
+    if let Some(slider) = row.subviews().iter().find_map(|view| view.downcast::<NSSlider>().ok()) {
+        slider.setIntegerValue(button.tag());
+        // SAFETY: the action and target that `slider` checked.
+        unsafe { slider.sendAction_to(slider.action(), slider.target().as_deref()) };
+    }
 }
 
 /// An on/off switch. `meaning` is what a screen reader says.
