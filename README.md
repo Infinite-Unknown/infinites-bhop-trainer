@@ -13,9 +13,9 @@ Free, open source, high performance, no memory leaks. A native macOS app written
 ![Rust](https://img.shields.io/badge/made%20with-Rust-d9623b)
 [![Stars](https://img.shields.io/github/stars/Infinite-Unknown/infinites-bhop-trainer?color=ffc857)](https://github.com/Infinite-Unknown/infinites-bhop-trainer/stargazers)
 
-<img src="media/strafe.gif" width="720" alt="Bhop hopping and air strafing. An overlay lights up the keys it presses while the speed goes up">
+<img src="media/strafe.gif" width="720" alt="Bhop hopping and air strafing. An overlay shows the keys it presses, the speed going up, and which way you fly while you look around">
 
-**[⬇ Download for Mac](https://github.com/Infinite-Unknown/infinites-bhop-trainer/releases/latest)**  |  **[▶ Watch the video (35 seconds)](media/showcase.mp4)**
+**[⬇ Download for Mac](https://github.com/Infinite-Unknown/infinites-bhop-trainer/releases/latest)**  |  **[▶ Watch the video (40 seconds)](media/showcase.mp4)**
 
 <sub>Recorded in a small test world with Counter-Strike's movement, not in Roblox.</sub>
 
