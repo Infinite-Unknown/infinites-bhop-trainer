@@ -6,6 +6,7 @@
 mod coach;
 mod configs;
 mod controls;
+mod course;
 mod flight;
 mod hop;
 mod keys;

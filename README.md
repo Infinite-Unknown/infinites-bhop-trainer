@@ -29,7 +29,14 @@ Infinite's Bhop Trainer (the app is simply called **Bhop**) is a bunny hop and a
 - **Auto strafe.** Hold an arrow key while you hop. Bhop swings the screen and presses the right W, A, S and D, and you only aim. Want to move the mouse yourself? Then it just matches the keys to your mouse.
 - **Keeps your speed when you change direction.** It remembers which way you are really flying, so it avoids the keys that work as a brake.
 - **Shows the keys on top of the game.** See every key, click and turn. A line on the bar shows how fast you can turn before it slows you down.
+- **Shows where you really go.** In the air you can look one way and fly another. A dial shows your real direction, and a counter shows your speed. Both are new, and you can turn each one off.
 - **Teaches you.** Six short lessons for beginners, plus moves that change direction in all 8 ways.
+
+<div align="center">
+<img src="media/direction.png" width="720" alt="The direction dial and speed counter: running straight, flying one way while looking another, and standing still">
+</div>
+
+On the dial, up is where you look, and the arrow is where you really move. A speed of 100 is normal running. Bhop can't see inside the game, so both are a good guess from your keys and mouse. Walls, slopes and bad landings make them less exact.
 
 ## Learn to bhop
 
@@ -48,12 +55,12 @@ Use **Auto hop** to practice only the strafes, or **Manual hop** to time every j
 | Test | Result |
 | --- | --- |
 | **Memory** | About 50 MB, and it stays there. No memory leaks. |
-| **CPU while playing** | About 6% of one core, with auto hop, auto strafe and the overlay all on |
+| **CPU while playing** | About 6% of one core, with auto hop, auto strafe and the overlay all on. The direction dial and speed counter add about 2%. |
 | **CPU at rest** | 0% |
 | **Reaction time** | About 4 ms from your mouse to the key |
 | **Download** | 0.5 MB |
 
-<sub>Measured on an Apple silicon Mac with version 0.8.0: 70 seconds of nonstop hopping and strafing, 1,364 hops and 9,913 mouse moves. Apple's `leaks` tool finds 14 KB from macOS itself when the app starts, and not one byte more after playing.</sub>
+<sub>Measured on an Apple silicon Mac. Direction and speed with version 0.9.0, the rest with 0.8.0: 70 seconds of nonstop hopping and strafing, 1,364 hops and 9,913 mouse moves. Apple's `leaks` tool finds 14 KB from macOS itself when the app starts, and not one byte more after playing.</sub>
 
 It is made to not get in the way of your game:
 
@@ -144,13 +151,17 @@ Yes, this one. Pick **Bhop moves the screen** in the Strafe tab, then hold Space
 
 It does the same job, but AutoHotkey only runs on Windows. Bhop is a real Mac app, so there is no script to set up.
 
+### Is there a speed counter for Roblox bhop?
+
+Yes. It is under the direction dial, and 100 is normal running. It is a guess, so it will not match the number your game shows.
+
 ### How do I learn to bunny hop and air strafe?
 
 Open the **Learn** tab. It starts with what bhop is, then shows each move, lets you try it, and points out your mistakes. Turn auto hop off in the lessons to practice the timing too.
 
 ### Does it slow down my game or leak memory?
 
-It uses about 6% of one core while you play, nothing at rest, and its memory does not grow. [See the numbers](#fast-light-and-out-of-your-way).
+It uses 6 to 8% of one core while you play, nothing at rest, and its memory does not grow. [See the numbers](#fast-light-and-out-of-your-way).
 
 ### Can I get banned for it?
 
@@ -170,6 +181,7 @@ In the air, you only get faster by pushing at a right angle to the way you fly, 
 | [`strafe.rs`](bhop-rs/src/strafe.rs) | Which keys to press, and changing direction |
 | [`swing.rs`](bhop-rs/src/swing.rs) | Moving the screen like a hand would |
 | [`flight.rs`](bhop-rs/src/flight.rs) | Guessing how fast you can turn |
+| [`course.rs`](bhop-rs/src/course.rs) | Guessing which way you really move, and how fast |
 | [`learn.rs`](bhop-rs/src/learn.rs), [`coach.rs`](bhop-rs/src/coach.rs) | The lessons, and checking what you do |
 | [`keys.rs`](bhop-rs/src/keys.rs) | Reading and sending keys on macOS |
 | [`window.rs`](bhop-rs/src/window.rs), [`overlay.rs`](bhop-rs/src/overlay.rs) | The window and the overlay |

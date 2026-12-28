@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::coach::{Coach, Doing};
 use crate::configs::Configs;
+use crate::course::Course;
 use crate::flight::Flight;
 use crate::learn::{Lesson, Step};
 use crate::look::{Lit, Look};
@@ -194,6 +195,7 @@ pub struct State {
     pub lesson: Lesson,
     coach: Option<Coach>,
     flight: Flight,
+    course: Course,
     /// We have Space down in the game right now.
     pub tapping: bool,
     /// What we last asked the overlay to show, and when.
@@ -252,6 +254,7 @@ impl State {
         self.space_down = false;
         self.last_tap = None;
         self.clicks = [false; 2];
+        self.course = Course::default();
         if self.measure != Measure::Off {
             self.measure = Measure::Ready;
         }
@@ -276,6 +279,7 @@ impl State {
             let (down, turned, turning) = (self.strafe.down(), self.strafe.stepped(), self.strafe.turning());
             let hopping = self.in_the_air(now);
             self.flight.step(turned, turning, down, hopping, f64::from(self.look.limit) / 100.0, now);
+            self.course.step(turned, down, hopping, now);
             if let Some(coach) = &mut self.coach {
                 let strict = self.look.mistakes;
                 let tapped = std::mem::take(&mut self.new_tap);
@@ -290,8 +294,8 @@ impl State {
 
     /// True while we need to know about every mouse movement.
     pub fn wants_mouse(&self) -> bool {
-        let shown = self.look.on && self.look.mouse && self.in_game;
-        let moving = self.strafe.down().contains(&true) || self.jumping();
+        let shown = self.look.on && (self.look.mouse || self.shows_course()) && self.in_game;
+        let moving = self.strafe.down().contains(&true) || self.jumping() || self.follows_course();
         self.strafe.wants_mouse()
             || matches!(self.measure, Measure::Turning(_))
             || (shown && moving)
@@ -300,8 +304,20 @@ impl State {
 
     /// When `steer` has to run again even if the user does nothing. `None` if it does not.
     fn next_steer(&self, now: Instant) -> Option<Instant> {
-        let shows = self.coach.is_some() || (self.shows_overlay() && self.flight.too_fast(now));
-        self.strafe.next_step(now).or(shows.then(|| now + Duration::from_millis(16)))
+        let shows = self.coach.is_some()
+            || (self.shows_overlay() && (self.flight.too_fast(now) || self.follows_course()));
+        let frame = shows.then(|| now + Duration::from_millis(16));
+        self.strafe.next_step(now).into_iter().chain(frame).min()
+    }
+
+    /// The user wants to see which way or how fast they move.
+    fn shows_course(&self) -> bool {
+        self.look.direction || self.look.speed
+    }
+
+    /// The user moves and wants to see it, so it changes even without a key or the mouse.
+    fn follows_course(&self) -> bool {
+        self.shows_course() && self.course.moving()
     }
 
     /// Shows the move from the beginning.
@@ -360,6 +376,8 @@ impl State {
             swung: self.strafe.swung() as u32,
             room: self.flight.room().map(|room| room as i32),
             too_fast: self.flight.too_fast(now),
+            course: self.course.angle().filter(|_| self.look.direction).map(|angle| angle.round() as i32),
+            speed: self.look.speed.then(|| self.course.speed()),
             play: self.coach.as_ref().map(|coach| coach.moment(now)),
         }
     }
@@ -890,6 +908,31 @@ mod tests {
         s.in_game = false;
         s.click(0, true);
         assert_eq!(s.lit(now).clicks, [false; 2]);
+    }
+
+    #[test]
+    fn the_speed_goes_back_to_zero_by_itself_and_then_we_sleep() {
+        let mut s = in_game();
+        let mut now = Instant::now();
+        let mut wait = |s: &mut State, ms: u32| {
+            for _ in 0..ms / 16 {
+                now += Duration::from_millis(16);
+                s.steer(now, || 0.0);
+            }
+            (s.lit(now), s.next_steer(now).is_some(), s.wants_mouse())
+        };
+        assert_eq!(wait(&mut s, 100), (Lit { speed: Some(0), ..Lit::default() }, false, false));
+        s.press(Input::Key(GAME_KEYS[0]), false, false);
+        let (lit, ..) = wait(&mut s, 1000);
+        assert_eq!((lit.course, lit.speed), (Some(0), Some(100)), "running forward");
+        s.release(Input::Key(GAME_KEYS[0]));
+        assert!(wait(&mut s, 32).1, "still sliding, and nothing else would wake us");
+        assert_eq!(wait(&mut s, 1500), (Lit { speed: Some(0), ..Lit::default() }, false, false));
+
+        (s.look.direction, s.look.speed) = (false, false);
+        s.press(Input::Key(GAME_KEYS[0]), false, false);
+        let (lit, awake, _) = wait(&mut s, 1000);
+        assert_eq!((lit.course, lit.speed, awake), (None, None, false), "off costs nothing");
     }
 
     #[test]

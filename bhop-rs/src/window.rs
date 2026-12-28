@@ -110,6 +110,8 @@ struct VisualTab {
     color: Retained<NSColorWell>,
     space: Retained<NSSwitch>,
     mouse: Retained<NSSwitch>,
+    direction: Retained<NSSwitch>,
+    speed: Retained<NSSwitch>,
     limit: Slider,
     mistakes: Retained<NSSwitch>,
     mistake_color: Retained<NSColorWell>,
@@ -306,6 +308,8 @@ define_class!(
                 look.color = number_of(&visual.color.color()).unwrap_or(look.color);
                 look.space = is_on(&visual.space);
                 look.mouse = is_on(&visual.mouse);
+                look.direction = is_on(&visual.direction);
+                look.speed = is_on(&visual.speed);
                 look.limit = visual.limit.amount();
                 look.mistakes = is_on(&visual.mistakes);
                 look.mistake_color = number_of(&visual.mistake_color.color()).unwrap_or(look.mistake_color);
@@ -458,6 +462,8 @@ impl Controller {
         visual.solid.show(look.solid, &format!("{}%", look.solid));
         visual.space.setState(on_off(look.space));
         visual.mouse.setState(on_off(look.mouse));
+        visual.direction.setState(on_off(look.direction));
+        visual.speed.setState(on_off(look.speed));
         visual.limit.show(look.limit, &format!("{}%", look.limit));
         visual.mistakes.setState(on_off(look.mistakes));
         for (well, color) in [(&visual.color, look.color), (&visual.mistake_color, look.mistake_color)] {
@@ -472,8 +478,8 @@ impl Controller {
         let app = NSApplication::sharedApplication(self.mtm());
         let preview = app.isActive() && parts.tabs.selectedSegment() == VISUAL;
         overlay::update(look, showing, in_game, preview, self.mtm());
-        visual.picture.setNeedsDisplay(true);
-        parts.learn.picture.setNeedsDisplay(true);
+        visual.picture.refresh();
+        parts.learn.picture.refresh();
     }
 
     fn show_lesson(&self, lesson: &Lesson, ready: bool, picking: Option<Pick>) {
@@ -1093,6 +1099,11 @@ fn visual_tab(
         hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
         hint
     };
+    let direction = switch(ns_string!("Show which way you really move"), changed, controller, mtm);
+    let direction_row = line(ns_string!("Which way you really move"), &direction);
+    let speed = switch(ns_string!("Show your speed"), changed, controller, mtm);
+    let speed_row = line(ns_string!("Speed"), &speed);
+    let guess_hint = hint(ns_string!("Both are a good guess. A speed of 100 is running."));
     let limit = slider(
         ns_string!("Limit"),
         ns_string!("How fast you can turn before it counts as a mistake"),
@@ -1122,13 +1133,16 @@ fn visual_tab(
     let center_row = row(&[&center_name, &spacer(mtm), &across, &down, &both], mtm);
     let drag_hint = hint(ns_string!("Or drag the keys on your screen now."));
 
-    let views: [(&NSView, f64); 10] = [
+    let views: [(&NSView, f64); 13] = [
         (&size.row, 8.0),
         (&solid.row, 14.0),
         (&color_row, 14.0),
         (&mistakes_row, 14.0),
         (&space_row, 14.0),
         (&mouse_row, 14.0),
+        (&direction_row, 14.0),
+        (&speed_row, 4.0),
+        (&guess_hint, 14.0),
         (&limit.row, 4.0),
         (&limit_hint, 18.0),
         (&center_row, 4.0),
@@ -1139,7 +1153,20 @@ fn visual_tab(
         fix_width(view, INNER);
     }
     let picture = Keycaps::new(Kind::Sample, mtm);
-    let tab = VisualTab { picture, switch: on_switch, size, solid, color, space, mouse, limit, mistakes, mistake_color };
+    let tab = VisualTab {
+        picture,
+        switch: on_switch,
+        size,
+        solid,
+        color,
+        space,
+        mouse,
+        direction,
+        speed,
+        limit,
+        mistakes,
+        mistake_color,
+    };
     (tab, title_row, controls)
 }
 

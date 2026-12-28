@@ -33,6 +33,8 @@ const SAMPLE: Lit = Lit {
     swung: 24,
     room: Some(8),
     too_fast: true,
+    course: Some(-38),
+    speed: Some(142),
     play: None,
 };
 
@@ -120,7 +122,7 @@ pub fn update(look: &Look, replay: bool, in_game: bool, preview: bool, mtm: Main
             panel.setFrame_display(NSRect::new(corner, size), false);
             placing.set(false);
         }
-        keys.setNeedsDisplay(true);
+        keys.refresh();
         if !panel.isVisible() {
             panel.orderFrontRegardless();
         }
@@ -181,6 +183,8 @@ const BAR: f64 = 0.6;
 const WORDS: f64 = 0.95;
 const STEPS: f64 = 0.66;
 const MOUSE: f64 = 2.5;
+/// The dial and the speed, left of the keys. As wide as two keys are tall.
+const DIAL: f64 = 2.0 + GAP;
 const EDGE: f64 = 0.13;
 /// How thick a ring is, and the dark space between it and what is inside.
 const RING: f64 = 0.075;
@@ -192,16 +196,35 @@ struct Shown {
     steps: bool,
     space: bool,
     mouse: bool,
+    dial: bool,
+    speed: bool,
 }
 
 impl Shown {
     fn of(look: &Look, replay: bool) -> Self {
-        Self { key: look.size.into(), steps: replay, space: look.space || replay, mouse: look.mouse || replay }
+        Self {
+            key: look.size.into(),
+            steps: replay,
+            space: look.space || replay,
+            mouse: look.mouse || replay,
+            dial: look.direction,
+            speed: look.speed,
+        }
+    }
+
+    /// How much room the dial and the speed need left of the keys.
+    fn before_keys(&self) -> f64 {
+        if self.dial || self.speed { DIAL + 3.0 * GAP } else { 0.0 }
+    }
+
+    /// The row below the keys, with the gap above it.
+    fn bottom_row(&self) -> f64 {
+        if self.space || self.mouse || (self.dial && self.speed) { GAP + BAR } else { 0.0 }
     }
 
     fn size(&self) -> NSSize {
-        let width = 3.0 + 2.0 * GAP + if self.mouse { 3.0 * GAP + MOUSE } else { 0.0 };
-        let bar = if self.space || self.mouse { GAP + BAR } else { 0.0 };
+        let width = self.before_keys() + 3.0 + 2.0 * GAP + if self.mouse { 3.0 * GAP + MOUSE } else { 0.0 };
+        let bar = self.bottom_row();
         let lesson = if self.steps { WORDS + STEPS + 2.0 * GAP } else { 0.0 };
         let height = lesson + 2.0 + GAP + bar;
         NSSize::new((self.key * (width + 2.0 * EDGE)).ceil(), (self.key * (height + 2.0 * EDGE)).ceil())
@@ -219,12 +242,12 @@ define_class!(
     impl Keycaps {
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            let scene = self.scene();
+            let mut scene = self.ivars().scene.borrow_mut();
+            let scene = scene.get_or_insert_with(|| self.scene());
             if self.ivars().kind != Kind::Overlay {
                 draw_panel(self.bounds());
             }
-            scene.draw(&self.places(&scene), |place| self.needsToDrawRect(place));
-            self.ivars().drawn.set(scene.lit);
+            scene.draw(&self.places(scene), |place| self.needsToDrawRect(place));
         }
     }
 );
@@ -242,13 +265,14 @@ pub enum Kind {
 
 pub struct Inside {
     kind: Kind,
-    /// What it shows now.
-    drawn: Cell<Lit>,
+    /// What it shows. Drawing uses this and not the newest state: macOS only asks us for the
+    /// parts that `catch_up` found, so a key that changed after that would never be drawn.
+    scene: RefCell<Option<Scene>>,
 }
 
 impl Keycaps {
     pub fn new(kind: Kind, mtm: MainThreadMarker) -> Retained<Self> {
-        let keys = Self::alloc(mtm).set_ivars(Inside { kind, drawn: Cell::default() });
+        let keys = Self::alloc(mtm).set_ivars(Inside { kind, scene: RefCell::default() });
         // SAFETY: NSView's plain init is always fine to call.
         let keys: Retained<Self> = unsafe { msg_send![super(keys), init] };
         match kind {
@@ -271,7 +295,11 @@ impl Keycaps {
             Kind::Overlay if state.in_game => state.lit(Instant::now()),
             Kind::Overlay | Kind::Sample => SAMPLE,
         };
-        Scene { look: state.look.clone(), lit, steps, paint: Paint::new(&state.look) }
+        let mut look = state.look.clone();
+        if self.ivars().kind == Kind::Lesson {
+            (look.direction, look.speed) = (false, false); // there is no game to move in
+        }
+        Scene { paint: Paint::new(&look), look, lit, steps }
     }
 
     fn places(&self, scene: &Scene) -> Places {
@@ -281,10 +309,19 @@ impl Keycaps {
 
     /// Draws again what changed since the last time.
     pub fn catch_up(&self) {
-        let scene = self.scene();
-        for part in changed(&self.places(&scene), &self.ivars().drawn.get(), &scene.lit) {
+        let new = self.scene();
+        let old = self.ivars().scene.replace(None);
+        let parts = old.map_or(vec![self.bounds()], |old| changed(&self.places(&new), &old.lit, &new.lit));
+        self.ivars().scene.replace(Some(new));
+        for part in parts {
             self.setNeedsDisplayInRect(part);
         }
+    }
+
+    /// Draws all of it again.
+    pub fn refresh(&self) {
+        self.ivars().scene.replace(Some(self.scene()));
+        self.setNeedsDisplay(true);
     }
 }
 
@@ -352,6 +389,8 @@ struct Places {
     space: Option<NSRect>,
     mouse: Option<NSRect>,
     bar: Option<NSRect>,
+    dial: Option<NSRect>,
+    speed: Option<NSRect>,
 }
 
 impl Places {
@@ -372,6 +411,15 @@ impl Places {
             top -= key * (WORDS + STEPS + 2.0 * GAP);
         }
         let bottom = top - 2.0 * step - key * BAR;
+        // Below each other if there are two, or else in the middle.
+        let center = top - key * (2.0 + GAP + shown.bottom_row()) / 2.0;
+        let beside = |height: f64| rect(left, center - key * height / 2.0, key * DIAL, key * height);
+        let (dial, speed) = if shown.dial && shown.speed {
+            (rect(left, top - key - step, key * DIAL, key * DIAL), rect(left, bottom, key * DIAL, key * BAR))
+        } else {
+            (beside(DIAL), beside(LONE_SPEED))
+        };
+        let left = left + key * shown.before_keys();
         let right = left + 3.0 * step + key * 2.0 * GAP;
         Self {
             key,
@@ -382,6 +430,8 @@ impl Places {
             space: shown.space.then(|| rect(left, bottom, key + 2.0 * step, key * BAR)),
             mouse: shown.mouse.then(|| rect(right, top - key - step, key * MOUSE, key + step)),
             bar: shown.mouse.then(|| rect(right, bottom, key * MOUSE, key * BAR)),
+            dial: shown.dial.then_some(dial),
+            speed: shown.speed.then_some(speed),
         }
     }
 
@@ -408,6 +458,12 @@ fn changed(places: &Places, old: &Lit, new: &Lit) -> Vec<NSRect> {
     }
     if bar(old) != bar(new) {
         parts.extend(places.bar);
+    }
+    if old.course != new.course {
+        parts.extend(places.dial);
+    }
+    if old.speed != new.speed {
+        parts.extend(places.speed);
     }
     if steps(old) != steps(new) {
         parts.extend(places.steps);
@@ -459,6 +515,12 @@ impl Scene {
         if let Some(place) = wanted(places.space) {
             let asked = lit.play.is_some_and(|play| play.space);
             draw_key("Space", place, key, key * 0.7, lit.space, paint, paint.ring(asked, false));
+        }
+        if let Some(place) = wanted(places.dial) {
+            self.draw_dial(place, key);
+        }
+        if let Some(place) = wanted(places.speed) {
+            draw_speed(lit.speed.unwrap_or(0), place, key);
         }
         if let Some(place) = wanted(places.mouse) {
             match &lit.play {
@@ -514,6 +576,52 @@ impl Scene {
                 draw_ring(place, corner, key, ring);
             }
         }
+    }
+
+    /// The user from above. Up is where they look, and the arrow is where they really go.
+    fn draw_dial(&self, area: NSRect, key: f64) {
+        /// Half of how much the user sees, in degrees.
+        const VIEW: f64 = 35.0;
+        let line = (key / 24.0).max(1.0);
+        let area = area.inset(line / 2.0);
+        let radius = area.size.width / 2.0;
+        let middle = NSPoint::new(area.origin.x + radius, area.origin.y + radius);
+        let circle = NSBezierPath::bezierPathWithOvalInRect(area);
+        black(0.5).setFill();
+        circle.fill();
+        let view = NSBezierPath::bezierPath();
+        view.moveToPoint(middle);
+        view.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle(middle, radius, 90.0 - VIEW, 90.0 + VIEW);
+        view.closePath();
+        white(0.22).setFill();
+        view.fill();
+        circle.setLineWidth(line);
+        white(0.3).setStroke();
+        circle.stroke();
+
+        let Some(course) = self.lit.course else {
+            white(0.5).setFill();
+            let dot = rect(middle.x, middle.y, 0.0, 0.0).inset(-key * 0.13);
+            NSBezierPath::bezierPathWithOvalInRect(dot).fill();
+            return;
+        };
+        let (left, up) = f64::from(course).to_radians().sin_cos();
+        // A spot on the arrow, as if it points up.
+        let at = |x: f64, y: f64| {
+            NSPoint::new(middle.x + radius * (x * up - y * left), middle.y + radius * (x * left + y * up))
+        };
+        let arrow = NSBezierPath::bezierPath();
+        arrow.moveToPoint(at(0.0, 0.78));
+        arrow.lineToPoint(at(0.4, -0.5));
+        arrow.lineToPoint(at(0.0, -0.26));
+        arrow.lineToPoint(at(-0.4, -0.5));
+        arrow.closePath();
+        arrow.setLineJoinStyle(NSLineJoinStyle::Round);
+        arrow.setLineWidth(key * 0.12);
+        black(0.5).setStroke();
+        arrow.stroke();
+        self.paint.color.setFill();
+        arrow.fill();
     }
 
     /// The mouse, with an arrow for the way the screen turns and how many degrees it was.
@@ -679,6 +787,21 @@ fn draw_key(name: &str, area: NSRect, key: f64, text: f64, down: bool, paint: &P
     if let Some(ring) = ring {
         draw_ring(area, corner, key, ring);
     }
+}
+
+/// How tall the speed is without the dial, compared to one key.
+const LONE_SPEED: f64 = 1.3;
+
+/// The number, as big as it fits.
+fn draw_speed(speed: u32, area: NSRect, key: f64) {
+    let line = (key / 24.0).max(1.0);
+    let shape = rounded(area.inset(line / 2.0), key * 0.2);
+    black(0.5).setFill();
+    shape.fill();
+    shape.setLineWidth(line);
+    white(0.3).setStroke();
+    shape.stroke();
+    draw_text(&speed.to_string(), area, area.size.height.min(key) * 0.72, &white(1.0));
 }
 
 /// Compared to one key

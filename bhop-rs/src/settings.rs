@@ -126,14 +126,15 @@ fn read_lesson(text: &str) -> Lesson {
     lesson
 }
 
-/// Like "show on, size 48, solid 90, color FFFFFF, space on, mouse on, limit 100, mistakes on,
-/// red FF3B30, place 700 200".
+/// Like "show on, size 48, solid 90, color FFFFFF, space on, mouse on, direction on, speed on,
+/// limit 100, mistakes on, red FF3B30, place 700 200".
 fn write_look(look: &Look) -> String {
-    let Look { on, size, solid, color, space, mouse, limit, mistakes, mistake_color, place } = look;
+    let Look { on, size, solid, color, space, mouse, direction, speed, limit, mistakes, mistake_color, place } = look;
     let (on, space, mouse, mistakes) = (switch(*on), switch(*space), switch(*mouse), switch(*mistakes));
+    let (direction, speed) = (switch(*direction), switch(*speed));
     let mut text = format!(
-        "show {on}, size {size}, solid {solid}, color {color:06X}, space {space}, mouse {mouse}, limit {limit}, \
-         mistakes {mistakes}, red {mistake_color:06X}"
+        "show {on}, size {size}, solid {solid}, color {color:06X}, space {space}, mouse {mouse}, \
+         direction {direction}, speed {speed}, limit {limit}, mistakes {mistakes}, red {mistake_color:06X}"
     );
     if let Some((x, y)) = place {
         text += &format!(", place {x} {y}");
@@ -158,6 +159,8 @@ fn read_look(text: &str) -> Look {
             "show" => look.on = on,
             "space" => look.space = on,
             "mouse" => look.mouse = on,
+            "direction" => look.direction = on,
+            "speed" => look.speed = on,
             "size" => look.size = number(1, SIZES).unwrap_or(look.size),
             "limit" => look.limit = number(1, LIMITS).unwrap_or(look.limit),
             "solid" => look.solid = number(1, SOLID).unwrap_or(look.solid),
@@ -286,6 +289,8 @@ mod tests {
             color: 0xFF,
             space: false,
             mouse: false,
+            direction: false,
+            speed: false,
             limit: 140,
             mistakes: false,
             mistake_color: 0x12_3456,

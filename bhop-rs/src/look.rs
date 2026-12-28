@@ -22,6 +22,10 @@ pub struct Look {
     pub space: bool,
     /// The mouse, with arrows for the way the screen turns and a bar for how far.
     pub mouse: bool,
+    /// A dial with an arrow for the way the user really moves.
+    pub direction: bool,
+    /// A number for how fast.
+    pub speed: bool,
     /// How strict the "too fast" line is, in percent. More lets the user turn faster.
     pub limit: u32,
     /// Put a ring around mistakes, in this color.
@@ -40,6 +44,8 @@ impl Default for Look {
             color: 0xFF_FFFF,
             space: true,
             mouse: true,
+            direction: true,
+            speed: true,
             limit: 100,
             mistakes: true,
             mistake_color: 0xFF_3B30,
@@ -62,6 +68,10 @@ pub struct Lit {
     /// How many more degrees the screen can turn without slowing down. `None` if any.
     pub room: Option<i32>,
     pub too_fast: bool,
+    /// The way the user moves, in degrees left of where they look. `None` if they stand still
+    /// or do not want to see it.
+    pub course: Option<i32>,
+    pub speed: Option<u32>,
     /// A replay that is running.
     pub play: Option<Moment>,
 }
@@ -71,7 +81,7 @@ impl Lit {
     pub fn is_news(&self, old: &Self) -> bool {
         let steady = |lit: &Self| {
             let play = lit.play.map(|play| Moment { mouse: 0, ..play });
-            Self { swung: 0, room: lit.room.map(|_| 0), play, ..*lit }
+            Self { swung: 0, room: lit.room.map(|_| 0), course: lit.course.map(|_| 0), speed: None, play, ..*lit }
         };
         steady(self) != steady(old)
     }
@@ -84,13 +94,23 @@ mod tests {
     #[test]
     fn keys_are_news_but_degrees_are_not() {
         let play = Moment { step: Some(1), over: 1, mouse: 300, ..Moment::default() };
-        let old = Lit { turn: Some(Turn::Left), swung: 10, room: Some(5), play: Some(play), ..Lit::default() };
-        let moved = Lit { swung: 14, room: Some(2), play: Some(Moment { mouse: 320, ..play }), ..old };
+        let old = Lit {
+            turn: Some(Turn::Left),
+            swung: 10,
+            room: Some(5),
+            course: Some(20),
+            speed: Some(100),
+            play: Some(play),
+            ..Lit::default()
+        };
+        let mouse = Some(Moment { mouse: 320, ..play });
+        let moved = Lit { swung: 14, room: Some(2), course: Some(-4), speed: Some(112), play: mouse, ..old };
         assert!(!moved.is_news(&old));
         for news in [
             Lit { space: true, ..moved },
             Lit { turn: Some(Turn::Right), ..moved },
             Lit { too_fast: true, ..moved },
+            Lit { course: None, ..moved },
             Lit { clicks: [true, false], ..moved },
             Lit { play: Some(Moment { step: Some(2), over: 2, ..play }), ..moved },
             Lit { play: Some(Moment { wrong_turn: true, ..play }), ..moved },

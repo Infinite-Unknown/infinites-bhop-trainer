@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use crate::strafe::{Keys, Turn, angle_of, wrap};
 
 /// How often the game moves the player. Games differ from 60 to 100 times a second.
-const TICKS: f64 = 80.0;
+pub const TICKS: f64 = 80.0;
 /// Running speed, and the most speed we believe in. With a key held you are never slower
 /// than running for long, because every landing gets you going again.
-const RUN: f64 = 10.0;
+pub const RUN: f64 = 10.0;
 const MOST: f64 = 25.0;
 /// How far ahead of the screen the limit can be, in degrees.
 const AHEAD: f64 = 8.0;
@@ -78,11 +78,9 @@ impl Flight {
         self.rest += time * TICKS;
         while self.rest >= 1.0 {
             self.rest -= 1.0;
-            let Some(push) = push else { continue };
-            let (y, x) = push.to_radians().sin_cos();
-            let add = (1.0 - self.x * x - self.y * y).max(0.0);
-            self.x += add * x;
-            self.y += add * y;
+            if let Some(push) = push {
+                push_in_air(&mut self.x, &mut self.y, push);
+            }
         }
         let speed = self.x.hypot(self.y);
         if speed > 0.0 {
@@ -101,6 +99,15 @@ impl Flight {
     pub fn too_fast(&self, now: Instant) -> bool {
         self.too_fast.is_some_and(|last| now < last + SHOWN)
     }
+}
+
+/// One push in the air towards `angle`. It only adds what is missing to a speed of 1 that way,
+/// so it does nothing when you already fly there, and brakes when you fly the other way.
+pub fn push_in_air(x: &mut f64, y: &mut f64, angle: f64) {
+    let (up, along) = angle.to_radians().sin_cos();
+    let add = (1.0 - *x * along - *y * up).max(0.0);
+    *x += add * along;
+    *y += add * up;
 }
 
 #[cfg(test)]
